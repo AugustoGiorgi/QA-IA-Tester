@@ -1,0 +1,1 @@
+La explicacion inicial y las respuestas previas son contexto de conversacion, no nuevas fuentes funcionales. Usalas para resolver referencias del usuario, pero verifica sus afirmaciones contra el documento original; si una respuesta previa no esta respaldada, aclaralo en lugar de repetirla como regla.

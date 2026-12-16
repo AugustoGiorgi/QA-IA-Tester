@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -18,6 +19,8 @@ from docx import Document
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from PIL import Image
+import httpx
+from openai import RateLimitError
 
 from main import app
 from services import ai, evidence_generator, routes_chat
@@ -51,17 +54,17 @@ class SkillWorkflowTests(unittest.TestCase):
             messages = options["messages"]
             self.assertEqual(messages[0], {"role": "system", "content": load_skill(skill)})
             self.assertEqual(sum(message["role"] == "system" for message in messages), 1)
-            self.assertIn(expected_context, str(messages[-1]["content"]))
+            self.assertIn(expected_context, str([message["content"] for message in messages[1:]]))
             return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=content))])
 
         mock.side_effect = reply
 
-    def upload_doc(self, endpoint):
+    def upload_doc(self, endpoint, data=None):
         document = Document()
         document.add_paragraph(SOURCE)
         stream = BytesIO()
         document.save(stream)
-        return self.client.post(endpoint, files={"file": ("regla.docx", stream.getvalue())})
+        return self.client.post(endpoint, files={"file": ("regla.docx", stream.getvalue())}, data=data)
 
     def assert_ok(self, response):
         self.assertEqual(response.status_code, 200, response.text[:300] if response.status_code != 200 else "")
@@ -93,7 +96,7 @@ class SkillWorkflowTests(unittest.TestCase):
         self.assert_ok(result)
         self.assertEqual(result.text, explanation)
 
-        session = self.upload_doc("/api/chat/start")
+        session = self.upload_doc("/api/chat/start", {"explanation": explanation})
         self.assert_ok(session)
         answer = "El sistema muestra el identificador."
         self.model_reply(self.sync_ai, "chat-documental", SOURCE, answer)
@@ -103,6 +106,16 @@ class SkillWorkflowTests(unittest.TestCase):
         self.assert_ok(result)
         self.assertEqual(result.json()["answer"], answer)
         self.assertEqual(self.sync_ai.call_count, 2)
+        messages = self.sync_ai.call_args.kwargs["messages"]
+        self.assertEqual(sum(SOURCE in str(item["content"]) for item in messages), 1)
+        self.assertEqual(sum(item["content"] == explanation for item in messages), 1)
+        followup = self.client.post("/api/chat/ask", json={
+            "session_id": session.json()["session_id"], "question": "Y como se comprueba eso?",
+        })
+        self.assert_ok(followup)
+        messages = self.sync_ai.call_args.kwargs["messages"]
+        self.assertIn("Que dato muestra?", str(messages))
+        self.assertIn(answer, str(messages))
 
     def test_case_generation_delivers_a_readable_excel(self):
         table = ("| numero | objetivo de la prueba | funcionalidad | resultado esperado | observaciones |\n"
@@ -119,6 +132,50 @@ class SkillWorkflowTests(unittest.TestCase):
             self.assertIn("Se muestra el identificador", cells)
         finally:
             workbook.close()
+
+    def test_provider_error_is_readable_without_exposing_its_raw_body(self):
+        error = RateLimitError(
+            "private provider detail",
+            response=httpx.Response(429, request=httpx.Request("POST", "https://example.test")),
+            body={"code": "insufficient_quota"},
+        )
+        self.sync_ai.side_effect = error
+        self.async_ai.side_effect = error
+        for endpoint in ("/api/explain", "/api/testcases"):
+            with self.subTest(endpoint=endpoint):
+                result = self.upload_doc(endpoint)
+                self.assertEqual(result.status_code, 429)
+                self.assertIn("cuota", result.json()["detail"])
+                self.assertNotIn("private provider detail", result.text)
+        session = self.upload_doc("/api/chat/start").json()["session_id"]
+        result = self.client.post("/api/chat/ask", json={"session_id": session, "question": "Que muestra?"})
+        self.assertEqual(result.status_code, 429)
+        self.assertNotIn("private provider detail", result.text)
+        result = self.client.post("/api/playwright/generate", files={"files": ("regla.txt", SOURCE.encode())},
+                                  data={"project_name": "Reserva"})
+        self.assertEqual(result.status_code, 429)
+        self.assertNotIn("private provider detail", result.text)
+
+    def test_broken_document_is_rejected_before_calling_ai(self):
+        result = self.client.post("/api/explain", files={"file": ("invalido.docx", b"not a docx")})
+        self.assertEqual(result.status_code, 400)
+        self.sync_ai.assert_not_called()
+
+    def test_disconnected_case_generation_cancels_inflight_model_request(self):
+        cancelled = []
+
+        async def pending(**options):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        self.async_ai.side_effect = pending
+        with patch('main.Request.is_disconnected', AsyncMock(return_value=True)):
+            result = self.upload_doc('/api/testcases')
+        self.assertEqual(result.status_code, 499)
+        self.assertEqual(cancelled, [True])
 
     def test_playwright_document_and_video_keep_pending_selectors_and_download(self):
         output = {"cases": [{

@@ -233,7 +233,7 @@ async def generate_testcases_markdown(
         len(feedback_snippets or []),
     )
     try:
-        out = await complete_async(msgs)
+        out = await complete_async(msgs, operation="casos-prueba")
     except Exception:
         logger.exception(
             "testcase_generation_failed request_id=%s elapsed_seconds=%.2f",

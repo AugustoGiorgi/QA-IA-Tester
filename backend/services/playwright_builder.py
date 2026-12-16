@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import zipfile
+import unicodedata
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -57,7 +58,7 @@ def _safe_slug(value: str) -> str:
 
 
 def _safe_text(value: Any, limit: int = 4000) -> str:
-    text = str(value or "").replace("\x00", "").strip()[:limit]
+    text = str(value if value is not None else "").replace("\x00", "").strip()[:limit]
     return BEARER_VALUE.sub("Bearer [REDACTED]", SECRET_VALUE.sub(r"\1\2[REDACTED]", text))
 
 
@@ -78,35 +79,59 @@ def _docx_text(raw: bytes) -> str:
     return "\n".join(parts)
 
 
+def _header(value: str) -> str:
+    value = "".join(char for char in unicodedata.normalize("NFKD", value) if not unicodedata.combining(char))
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
 def _xlsx_text(raw: bytes, filename: str) -> Tuple[str, List[Dict[str, str]]]:
     from openpyxl import load_workbook
 
     workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
     text_parts: List[str] = []
     cases: List[Dict[str, str]] = []
-    known = {"id", "caso", "id caso", "id y escenario", "caso de prueba", "test case", "escenario", "nombre", "nombre del caso", "steps", "pasos", "accion", "acción", "resultado esperado", "expected result", "precondiciones", "datos de prueba"}
-    for sheet in workbook.worksheets:
-        rows = [[_safe_text(value, 1200) for value in row] for row in sheet.iter_rows(values_only=True)]
-        rows = [row for row in rows if any(row)]
-        if not rows:
-            continue
-        header_index = next((i for i, row in enumerate(rows[:5]) if len({re.sub(r"\s+", " ", x.lower()) for x in row if x} & known) >= 2), 0)
-        headers = [re.sub(r"\s+", " ", value).strip() or f"columna_{i + 1}" for i, value in enumerate(rows[header_index])]
-        normalized = [x.lower() for x in headers]
-        text_parts.append(f"Hoja: {sheet.title}\nColumnas: " + " | ".join(headers))
-        for row_number, row in enumerate(rows[header_index + 1:], start=header_index + 2):
-            cells = {headers[i]: row[i] for i in range(min(len(headers), len(row))) if row[i]}
-            if not cells:
+    ids = {"id", "caso", "id caso", "id caso de prueba", "caso de prueba", "test case", "numero", "id y escenario"}
+    objectives = {"objetivo", "objetivo de la prueba", "escenario", "nombre", "nombre del caso"}
+    known = ids | objectives | {"steps", "pasos", "paso a paso", "accion", "resultado esperado", "expected result", "precondiciones", "datos de prueba"}
+    total_cells = 0
+    try:
+        for sheet in workbook.worksheets:
+            rows = []
+            for row_number, values in enumerate(sheet.iter_rows(values_only=True), 1):
+                total_cells += len(values)
+                if total_cells > 100000:
+                    raise HTTPException(status_code=413, detail="La planilla es demasiado grande. Dividila antes de generar.")
+                row = [_safe_text(value, 45001) for value in values]
+                if any(len(value) > 45000 for value in row):
+                    raise HTTPException(status_code=413, detail="Una celda contiene demasiado texto para analizarla completa.")
+                if any(row):
+                    rows.append((row_number, row))
+            if not rows:
                 continue
-            text_parts.append(f"Fila {row_number}: " + " | ".join(f"{k}: {v}" for k, v in cells.items()))
-            lower_values = {k.lower(): v for k, v in cells.items()}
-            has_case_signal = any(re.match(r"(?i)^(?:CP|TC|CASE)[\s#:_-]*\d+", v) for v in cells.values())
-            has_case_columns = any(k in lower_values for k in ("caso", "id caso", "id y escenario", "caso de prueba", "test case", "escenario", "nombre del caso"))
-            if has_case_signal or has_case_columns:
-                cases.append({"source": filename, "sheet": sheet.title, "row": str(row_number), **cells})
-                if len(cases) > MAX_CASES:
-                    raise HTTPException(status_code=400, detail=f"El Excel contiene más de {MAX_CASES} casos. Dividilo para conservar la trazabilidad.")
-    workbook.close()
+            header_number, header_values = max(rows[:15], key=lambda item: len({_header(value) for value in item[1]} & known))
+            counts = {}
+            headers = []
+            for index, value in enumerate(header_values):
+                name = value or f"columna_{index + 1}"
+                counts[name] = counts.get(name, 0) + 1
+                headers.append(name if counts[name] == 1 else f"{name} ({counts[name]})")
+            normalized = {_header(value) for value in headers}
+            is_case_sheet = bool(normalized & ids and normalized & (objectives | {"pasos", "steps", "resultado esperado", "expected result"}))
+            text_parts.append(f"Hoja: {sheet.title}\nColumnas: " + " | ".join(headers))
+            for row_number, row in rows:
+                if row_number <= header_number:
+                    continue
+                cells = {headers[i]: row[i] for i in range(min(len(headers), len(row))) if row[i]}
+                if not cells:
+                    continue
+                text_parts.append(f"Fila {row_number}: " + " | ".join(f"{key}: {value}" for key, value in cells.items()))
+                has_case_signal = any(re.match(r"(?i)^(?:CP|TC|CASE)[\s#:_-]*\d+", value) for value in cells.values())
+                if is_case_sheet or has_case_signal:
+                    cases.append({"source": filename, "sheet": sheet.title, "row": str(row_number), **cells})
+                    if len(cases) > MAX_CASES:
+                        raise HTTPException(status_code=400, detail=f"El Excel contiene mas de {MAX_CASES} casos. Dividilo para conservar la trazabilidad.")
+    finally:
+        workbook.close()
     return "\n".join(text_parts), cases
 
 
@@ -173,8 +198,8 @@ def _prompt(project_name: str, initial_url: str, comments: str, sources: List[Di
     return (
         f"PROYECTO: {project_name}\nURL BASE (contexto, no inventes rutas): {initial_url or 'no informada'}\n"
         f"COMENTARIOS QA:\n{comments or 'Sin comentarios'}\n\n"
-        f"CASOS_ORIGEN (prioridad y cardinalidad estricta):\n{json.dumps(seed_cases, ensure_ascii=False)}\n\n"
-        f"FUENTES EXTRAÍDAS:\n{json.dumps(sources, ensure_ascii=False)}"
+        f"CASOS_ORIGEN (prioridad y cardinalidad estricta):\n{json.dumps(seed_cases, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        f"FUENTES EXTRAÍDAS:\n{json.dumps(sources, ensure_ascii=False, separators=(',', ':'))}"
     )
 
 
@@ -183,6 +208,8 @@ def _parse_result(raw: str, selector_evidence: str = "") -> Dict[str, Any]:
         value = json.loads(raw)
     except json.JSONDecodeError as exc:
         raise HTTPException(status_code=502, detail="La IA devolvió una respuesta incompleta. Probá de nuevo o dividí los archivos.") from exc
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=502, detail="La IA no devolvio un objeto de proyecto valido.")
     cases = value.get("cases")
     if not isinstance(cases, list) or not cases:
         raise HTTPException(status_code=502, detail="No se detectaron casos suficientes en los archivos para armar el proyecto.")
@@ -193,11 +220,13 @@ def _parse_result(raw: str, selector_evidence: str = "") -> Dict[str, Any]:
         if not isinstance(item, dict):
             continue
         steps = item.get("steps") if isinstance(item.get("steps"), list) else []
+        if len(steps) > MAX_STEPS_PER_CASE:
+            raise HTTPException(status_code=502, detail="La respuesta incluye demasiados pasos. Dividi el flujo; no se recorto la prueba.")
         result_cases.append({
             "id": _safe_text(item.get("id"), 60) or f"CP-{index:02d}",
             "title": _safe_text(item.get("title"), 180) or f"Caso {index}",
             "source_reference": _safe_text(item.get("source_reference"), 240),
-            "preconditions": [_safe_text(x, 500) for x in item.get("preconditions", []) if _safe_text(x, 500)][:20],
+            "preconditions": [_safe_text(x, 500) for x in (item.get("preconditions") or []) if _safe_text(x, 500)][:20] if isinstance(item.get("preconditions", []), list) else [],
             "steps": [{
                 "name": _safe_text(step.get("name"), 120) or f"Paso {n}",
                 "instruction": _safe_text(step.get("instruction"), 1000),
@@ -207,6 +236,7 @@ def _parse_result(raw: str, selector_evidence: str = "") -> Dict[str, Any]:
                 "data_key": _safe_text(step.get("data_key"), 80),
                 "value": _safe_text(step.get("value"), 500),
                 "expected": _safe_text(step.get("expected"), 500),
+                "assertion": step.get("assertion") if step.get("assertion") in {"visible", "text", "value"} else "manual",
             } for n, step in enumerate([x for x in steps[:MAX_STEPS_PER_CASE] if isinstance(x, dict)], start=1)]
         })
     if not result_cases:
@@ -226,7 +256,9 @@ def _parse_result(raw: str, selector_evidence: str = "") -> Dict[str, Any]:
                 continue
             key = _safe_slug(step["target"]).replace("-", "_")
             selector = step["selector"]
-            if not SELECTOR_EVIDENCE.search(selector) or not selector_evidence or selector.casefold() not in selector_evidence.casefold():
+            if (not SELECTOR_EVIDENCE.search(selector) or not selector_evidence
+                    or selector.casefold() not in selector_evidence.casefold()
+                    or re.search(r"(?i)(?:getBy\w*|locator)\s*\(", selector)):
                 selector = f"TODO_SELECTOR: {step['target']}"
             if key in selectors and selectors[key] != selector:
                 key = f"{key}_{len(selectors) + 1}"
@@ -240,30 +272,25 @@ def _parse_result(raw: str, selector_evidence: str = "") -> Dict[str, Any]:
             if step["value"] and SENSITIVE_KEY.search(step["data_key"] or step["target"]):
                 step["value"] = ""
     raw_manual = value.get("manual_checks") if isinstance(value.get("manual_checks"), list) else []
-    manual = [_safe_text(x, 500) for x in raw_manual if _safe_text(x, 500)][:150]
+    manual = [_safe_text(x, 500) for x in raw_manual if _safe_text(x, 500)]
     for case in result_cases:
         for step in case["steps"]:
             if step["action_type"] == "manual":
                 manual.append(f"{case['id']} · {step['name']}: confirmar acción o control ({step['target'] or step['instruction']}).")
             elif step.get("selector_key") and selectors.get(step["selector_key"], "").startswith("TODO_SELECTOR:"):
                 manual.append(f"{case['id']} · {step['name']}: completar el selector de {step['target']}.")
-            if step["action_type"] == "assert" and not step["expected"]:
+            if step["action_type"] == "assert" and (
+                not step["expected"] or step["assertion"] == "manual"
+                or (step["assertion"] in {"text", "value"} and step["expected"] not in selector_evidence)
+            ):
                 step["action_type"] = "manual"
-                manual.append(f"{case['id']} · {step['name']}: definir el resultado esperado antes de agregar una aserción.")
-    result_cases, seen_ids = _dedupe_cases(result_cases)
-    return {"cases": result_cases, "selectors": selectors, "test_data": safe_data, "manual_checks": list(dict.fromkeys(manual))}
-
-
-def _dedupe_cases(cases: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], set]:
-    seen = set()
-    result = []
-    for case in cases:
-        key = re.sub(r"[^a-z0-9]", "", case["id"].lower())
-        if key in seen:
-            continue
-        seen.add(key)
-        result.append(case)
-    return result, seen
+                manual.append(f"{case['id']} · {step['name']}: confirmar el tipo de asercion y el resultado esperado literal.")
+        if not any(step["action_type"] == "assert" for step in case["steps"]):
+            manual.append(f"{case['id']}: definir una comprobacion del resultado; el caso quedara pendiente hasta verificarla.")
+    manual = list(dict.fromkeys(manual))
+    if len(manual) > 150:
+        raise HTTPException(status_code=502, detail="El flujo tiene demasiados pendientes. Dividilo para no perder revisiones necesarias.")
+    return {"cases": result_cases, "selectors": selectors, "test_data": safe_data, "manual_checks": manual}
 
 
 def _source_context(files: List[Tuple[str, bytes]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]], List[bytes]]:
@@ -271,7 +298,12 @@ def _source_context(files: List[Tuple[str, bytes]]) -> Tuple[List[Dict[str, Any]
     seeds: List[Dict[str, str]] = []
     frames: List[bytes] = []
     source_budget = 90000
+    seen_files = set()
     for filename, raw in files:
+        identity = (filename, raw)
+        if identity in seen_files:
+            continue
+        seen_files.add(identity)
         suffix = Path(filename).suffix.lower()
         if suffix in VIDEO_EXTENSIONS:
             frames.extend(_video_frames(raw, filename))
@@ -281,7 +313,9 @@ def _source_context(files: List[Tuple[str, bytes]]) -> Tuple[List[Dict[str, Any]
             if text.strip():
                 if suffix == ".xlsx" and file_cases:
                     text = "Las filas de casos se incluyen individualmente en CASOS_ORIGEN."
-                content = _safe_text(text, min(45000, source_budget))
+                content = _safe_text(text, len(text))
+                if len(content) > 45000 or len(content) > source_budget:
+                    raise HTTPException(status_code=413, detail="Los documentos contienen demasiado texto para analizarlos completos. Dividilos en generaciones mas chicas.")
                 if content:
                     sources.append({"name": filename, "type": suffix.lstrip("."), "content": content})
                     source_budget -= len(content)
@@ -289,12 +323,14 @@ def _source_context(files: List[Tuple[str, bytes]]) -> Tuple[List[Dict[str, Any]
                 seed = {}
                 for key, value in item.items():
                     key = _safe_text(key, 80)
-                    seed[key] = "[REDACTED]" if SENSITIVE_KEY.search(key) else _safe_text(value, 400)
+                    seed[key] = "[REDACTED]" if SENSITIVE_KEY.search(key) else _safe_text(value, len(str(value)))
                 seeds.append(seed)
     if not sources:
         raise HTTPException(status_code=400, detail="Los archivos no contienen texto ni video procesable.")
     if len(seeds) > MAX_CASES:
         raise HTTPException(status_code=400, detail=f"Se detectaron más de {MAX_CASES} casos estructurados; dividí el archivo.")
+    if len(json.dumps(seeds, ensure_ascii=False)) > 90000:
+        raise HTTPException(status_code=413, detail="Los casos contienen demasiado texto para analizarlos completos. Dividi la planilla.")
     return sources, seeds, frames
 
 
@@ -305,19 +341,17 @@ def _generate(project_name: str, initial_url: str, comments: str, files: List[Tu
     if frames:
         user_content = [{"type": "text", "text": prompt}]
         user_content.extend({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(frame).decode("ascii")}} for frame in frames)
-    try:
-        response = chat_completion(
-            messages=[
-                {"role": "system", "content": load_skill("playwright")},
-                {"role": "user", "content": user_content},
-            ],
-            temperature=0.1,
-            max_tokens=12000,
-            response_format={"type": "json_object"},
-        )
-        raw = response.choices[0].message.content or ""
-    except OpenAIError as exc:
-        raise HTTPException(status_code=502, detail=f"Falló la generación con OpenAI ({type(exc).__name__}). Revisá la configuración del servicio e intentá de nuevo.") from exc
+    response = chat_completion(
+        messages=[
+            {"role": "system", "content": load_skill("playwright")},
+            {"role": "user", "content": user_content},
+        ],
+        temperature=0.1,
+        max_tokens=12000,
+        response_format={"type": "json_object"},
+        operation="playwright",
+    )
+    raw = response.choices[0].message.content or ""
     evidence = "\n".join(
         [str(source.get("content", "")) for source in sources]
         + [json.dumps(seed_cases, ensure_ascii=False)]
@@ -327,6 +361,8 @@ def _generate(project_name: str, initial_url: str, comments: str, files: List[Tu
         raise HTTPException(status_code=502, detail=f"Se recibieron {len(seed_cases)} casos del Excel y la respuesta no conservó esa cantidad. No se descargó un ZIP incompleto; intentá de nuevo.")
     if not initial_url:
         generated["manual_checks"].append("Confirmar la URL del ambiente antes de ejecutar los casos.")
+    if len(generated["manual_checks"]) > 150:
+        raise HTTPException(status_code=502, detail="El flujo tiene demasiados pendientes. Dividilo para conservarlos completos.")
     return {"project_name": project_name, "initial_url": initial_url, **generated}
 
 
@@ -345,7 +381,7 @@ def _render_step(step: Dict[str, Any], selectors: Dict[str, str], data: Dict[str
     key = step.get("selector_key", "")
     selector = selectors.get(key, "") if key else ""
     if action == "navigate":
-        url = step.get("value") or step.get("expected") or ""
+        url = step.get("value") or ""
         lines.append(f"      // Navegación indicada por la fuente: {instruction}")
         if url and not re.search(r"(?i)TODO|completar|pendiente", url):
             lines.append(f"      await page.goto({_js(url)});")
@@ -374,9 +410,20 @@ def _render_step(step: Dict[str, Any], selectors: Dict[str, str], data: Dict[str
         elif action in {"check", "uncheck"}:
             lines.append(f"      await {locator}.{action}();")
         elif action == "press":
-            lines.append(f"      await {locator}.press({_js(step.get('value') or 'Enter')});")
+            if step.get("value"):
+                lines.append(f"      await {locator}.press({_js(step['value'])});")
+            else:
+                lines.append("      // TODO QA: confirmar la tecla indicada por la fuente.")
         elif action == "assert" and step.get("expected"):
-            lines.append(f"      await expect({locator}).toBeVisible(); // Resultado documentado: {_comment(step['expected'])}")
+            assertion = step.get("assertion", "manual")
+            if assertion == "visible":
+                lines.append(f"      await expect({locator}).toBeVisible();")
+            elif assertion == "text":
+                lines.append(f"      await expect({locator}).toHaveText({_js(step['expected'])});")
+            elif assertion == "value":
+                lines.append(f"      await expect({locator}).toHaveValue({_js(step['expected'])});")
+            else:
+                lines.append("      // TODO QA: definir la asercion; no se sustituyo por una comprobacion de visibilidad.")
         else:
             lines.append(f"      // TODO QA: confirmar interacción: {instruction}")
     lines.append("    });")
@@ -393,14 +440,34 @@ def _spec(case: Dict[str, Any], selectors: Dict[str, str], data: Dict[str, str],
         "const selectors: Record<string, string> = qaData.selectors;",
         "const testData: Record<string, string> = { ...qaData.testData };",
         *[f"testData[{_js(key)}] = process.env.{env_name} || testData[{_js(key)}] || '';" for key, env_name in env_names.items()],
-        f"const initialUrl = {_js(initial_url)};",
+        f"const initialUrl = process.env.BASE_URL || qaData.initialUrl || {_js(initial_url)};",
         "",
         f"test({_js(case['id'] + ' - ' + case['title'])}, async ({{ page }}) => {{",
     ]
-    if initial_url:
-        lines.append("  if (initialUrl) await page.goto(initialUrl); // URL informada por QA; confirmar ambiente antes de ejecutar.")
-    else:
-        lines.append("  // TODO QA: indicar URL inicial del ambiente antes de ejecutar.")
+    steps = case.get("steps", [])
+    unresolved = not any(step.get("action_type") == "assert" for step in steps) or any(
+        step.get("action_type") == "manual"
+        or (step.get("action_type") == "assert" and (
+            step.get("assertion", "manual") == "manual" or not step.get("expected")
+        ))
+        or (step.get("action_type") in {"navigate", "press"} and (
+            not step.get("value") or re.search(r"(?i)TODO|completar|pendiente", str(step.get("value")))
+        ))
+        or (step.get("action_type") in {"fill", "select"} and not step.get("data_key") and (
+            not step.get("value") or re.search(r"(?i)TODO|completar|pendiente", str(step.get("value")))
+        ))
+        for step in steps
+    )
+    if unresolved:
+        lines.append("  test.fixme(true, 'TODO QA: completar pasos o aserciones manuales antes de ejecutar.');")
+    keys = list(dict.fromkeys(step.get("selector_key") for step in steps
+                             if step.get("action_type") != "navigate"))
+    lines.append(f"  test.fixme({_js(keys)}.some(key => !key || !selectors[key] || /TODO|completar|pendiente/i.test(selectors[key])), 'Completar selectores pendientes.');")
+    data_keys = list(dict.fromkeys(step.get("data_key") for step in steps if step.get("data_key")))
+    if data_keys:
+        lines.append(f"  test.fixme({_js(data_keys)}.some(key => !testData[key] || /TODO|completar|pendiente/i.test(testData[key])), 'Completar datos pendientes.');")
+    lines.append("  test.fixme(!initialUrl || /TODO|completar|pendiente/i.test(initialUrl), 'Completar la URL inicial del ambiente.');")
+    lines.append("  await page.goto(initialUrl); // Ambiente configurable en BASE_URL o qa-data.json.")
     for precondition in case.get("preconditions", []):
         lines.append(f"  // Precondición indicada: {_comment(precondition)}")
     for step in case.get("steps", []):
@@ -489,7 +556,7 @@ async def generate_project(
         input_files.append((filename, raw))
     try:
         draft = await run_in_threadpool(_generate, project_name, _safe_text(initial_url, 500), _safe_text(comments, 6000), input_files)
-    except HTTPException:
+    except (HTTPException, OpenAIError):
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"No se pudo generar el proyecto ({type(exc).__name__}). Revisá los archivos e intentá de nuevo.") from exc

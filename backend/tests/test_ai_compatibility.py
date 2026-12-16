@@ -19,6 +19,18 @@ def response(content='ok', reason='stop', refusal=None):
 
 
 class AICompatibilityTests(unittest.TestCase):
+    def test_usage_logs_metrics_without_prompt_or_output_content(self):
+        candidate = response('private generated text')
+        candidate.usage = SimpleNamespace(prompt_tokens=120, completion_tokens=45,
+                                         prompt_tokens_details=SimpleNamespace(cached_tokens=80))
+        with patch.object(ai.client.chat.completions, 'create', return_value=candidate), \
+             self.assertLogs('qa_doc_analyzer.ai', level='INFO') as logs:
+            ai.complete([{'role': 'user', 'content': 'private source text'}], operation='entendimiento')
+        output = '\n'.join(logs.output)
+        for expected in ('operation=entendimiento', 'input_tokens=120', 'cached_tokens=80', 'output_tokens=45'):
+            self.assertIn(expected, output)
+        self.assertNotIn('private', output)
+
     def test_async_completion_supports_cancelling_inflight_generation(self):
         async def run():
             started = asyncio.Event()

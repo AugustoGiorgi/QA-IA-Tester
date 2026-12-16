@@ -42,7 +42,7 @@ class FileUploadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_chat_removes_document_after_extracting_text(self):
         with tempfile.TemporaryDirectory() as directory, patch("services.routes_chat.SESSIONS_DIR", Path(directory)), patch("services.routes_chat.docx_to_text", return_value="contenido"):
-            result = await chat_start(UploadFile(file=BytesIO(b"DOCX"), filename="documento.docx"))
+            result = await chat_start(UploadFile(file=BytesIO(b"DOCX"), filename="documento.docx"), explanation="")
             session = Path(directory) / result["session_id"]
             self.assertEqual((session / "doc.txt").read_text(encoding="utf-8"), "contenido")
             self.assertFalse((session / "doc.docx").exists())

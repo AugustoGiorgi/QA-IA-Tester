@@ -23,6 +23,9 @@ form.addEventListener('submit', async (e) => {
   const file = fileInput.files[0];
   if (!file) return alert('Seleccioná un .docx');
   generating = true;
+  window.dispatchEvent(new CustomEvent('df:explanation-reset'));
+  migrate.replaceChildren();
+  fileInput.disabled = true;
   const submit = form.querySelector('button[type="submit"]');
   if (submit) submit.disabled = true;
   out.textContent = 'Procesando...';
@@ -32,13 +35,14 @@ form.addEventListener('submit', async (e) => {
     out.textContent = text;
 
     // 👇 Avisar explícitamente que ya está la explicación (el chat escucha esto)
-    window.dispatchEvent(new CustomEvent('df:explanation-ready'));
+    window.dispatchEvent(new CustomEvent('df:explanation-ready', { detail: { file, explanation: text } }));
 
     renderMigrate(file);
   } catch (err) {
     out.textContent = 'Error: ' + err.message;
   } finally {
     generating = false;
+    fileInput.disabled = false;
     if (submit) submit.disabled = false;
   }
 });

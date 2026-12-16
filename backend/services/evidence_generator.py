@@ -925,9 +925,11 @@ async def suggest_image_details(session_id: str, image_id: str, user: Dict[str, 
                 {"type": "text", "text": "Describi esta captura."},
                 {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
             ]},
-        ], max_tokens=500, temperature=0, response_format={"type": "json_object"})
+        ], max_tokens=500, temperature=0, response_format={"type": "json_object"}, operation="evidencias")
         content = result.choices[0].message.content or "{}"
         suggestion = json.loads(content)
+        if not isinstance(suggestion, dict) or not all(isinstance(suggestion.get(key), str) for key in ("category", "title", "caption")):
+            raise AIResponseError("La sugerencia no contiene los campos esperados.")
     except (OpenAIError, AIResponseError, json.JSONDecodeError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=502, detail="No se pudo obtener la sugerencia de IA. Podés completar el título y la descripción manualmente.") from exc
     allowed = {"Antes", "Acción", "Final", "Error", "Request/response", "General"}

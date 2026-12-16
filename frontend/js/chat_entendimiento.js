@@ -1,10 +1,7 @@
-// frontend/js/chat_entendimiento.js
 import { authFetch, authHeaders } from './auth.js?v=20261001-2';
 
 const out = document.getElementById('out');
 const fileInput = document.getElementById('file');
-
-// Bloque UI de chat (invisible hasta que haya sesión)
 const chatBox = document.createElement('section');
 chatBox.id = 'chatbox';
 chatBox.style.display = 'none';
@@ -13,113 +10,96 @@ chatBox.innerHTML = `
   <div id="chatLog" class="chat-log"></div>
   <div class="chat-row">
     <input id="chatQ" type="text" placeholder="Preguntá algo sobre el documento..." />
-    <button id="chatSend">Enviar</button>
+    <button id="chatSend" type="button">Enviar</button>
   </div>
-  <p class="small">Si no está en el documento, te aviso que no hay info suficiente.</p>
 `;
 out.insertAdjacentElement('afterend', chatBox);
 
-let sessionId = null;
-let lastPrepared = "";
-
-// Helpers UI
-const logDiv = () => document.getElementById('chatLog');
-const addMsg = (role, text) => {
-  const div = document.createElement('div');
-  div.className = 'msg ' + role;
-  div.textContent = text;
-  logDiv().appendChild(div);
-  logDiv().scrollTop = logDiv().scrollHeight;
-};
-
-// Crea la sesión cuando haya explicación y archivo
-async function ensureSessionReady(source = 'unknown') {
-  try {
-    if (sessionId) return;
-
-    const file = fileInput?.files?.[0];
-    const explanation = (out.textContent || "").trim();
-
-    console.debug('[chat] ensureSessionReady from:', source, { hasFile: !!file, explLen: explanation.length });
-
-    if (!file || !explanation) return;
-
-    if (lastPrepared === explanation) return;
-    lastPrepared = explanation;
-
-    const fd = new FormData();
-    fd.append('file', file);
-    fd.append('explanation', explanation);
-
-    const res = await authFetch('/api/chat/start', { method: 'POST', headers: authHeaders(), body: fd });
-    if (!res.ok) {
-      const errText = await res.text();
-      console.error('No pude iniciar sesión de chat:', errText);
-      chatBox.style.display = 'block';
-      addMsg('assistant', `No se pudo iniciar el chat (${res.status}). Revisá backend: /api/chat/start`);
-      return;
-    }
-    const data = await res.json();
-    sessionId = data.session_id;
-    chatBox.style.display = 'block';
-    console.debug('[chat] sessionId:', sessionId);
-  } catch (e) {
-    console.error('ensureSessionReady error:', e);
-    chatBox.style.display = 'block';
-    addMsg('assistant', 'Error iniciando chat: ' + e.message);
-  }
-}
-
-// 1) Detectar cambios en la explicación (MutationObserver)
-const obs = new MutationObserver(() => ensureSessionReady('mutation'));
-obs.observe(out, { childList: true, subtree: true, characterData: true });
-
-// 2) También escuchar el evento explícito del otro script
-window.addEventListener('df:explanation-ready', () => ensureSessionReady('custom-event'));
-
-// 3) Y cuando cambia el archivo seleccionado
-fileInput.addEventListener('change', () => ensureSessionReady('file-change'));
-
-// Enviar preguntas
-async function sendQuestion(q) {
-  if (!sessionId) await ensureSessionReady('sendQuestion');
-  if (!sessionId) {
-    alert('Todavía no tengo la sesión lista. Revisá consola/Network.');
-    return;
-  }
-  addMsg('user', q);
-
-  try {
-    const res = await authFetch('/api/chat/ask', {
-      method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ session_id: sessionId, question: q }),
-    });
-    if (!res.ok) {
-      const err = await res.text();
-      addMsg('assistant', `Error (${res.status}): ${err}`);
-      return;
-    }
-    const data = await res.json();
-    addMsg('assistant', data.answer || 'Sin respuesta');
-  } catch (e) {
-    addMsg('assistant', 'Error de red: ' + e.message);
-  }
-}
-
 const input = chatBox.querySelector('#chatQ');
-const btn = chatBox.querySelector('#chatSend');
+const button = chatBox.querySelector('#chatSend');
+const log = chatBox.querySelector('#chatLog');
+let version = 0;
+let sessionId = null;
+let ready = null;
+let sending = false;
 
-btn.addEventListener('click', () => {
-  const q = (input.value || '').trim();
-  if (!q) return;
+function reset() {
+  version += 1;
+  sessionId = null;
+  ready = null;
+  sending = false;
+  log.replaceChildren();
   input.value = '';
-  sendQuestion(q).catch(console.error);
+  input.disabled = button.disabled = false;
+  chatBox.style.display = 'none';
+}
+
+function addMessage(role, text) {
+  const entry = document.createElement('div');
+  entry.className = 'msg ' + role;
+  entry.textContent = text;
+  log.appendChild(entry);
+  log.scrollTop = log.scrollHeight;
+}
+
+async function readResponse(response) {
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || `No se pudo completar la consulta (HTTP ${response.status}).`);
+  return data;
+}
+
+window.addEventListener('df:explanation-reset', reset);
+fileInput.addEventListener('change', reset);
+window.addEventListener('df:explanation-ready', event => {
+  reset();
+  if (!event.detail?.file || !event.detail.explanation) return;
+  ready = event.detail;
+  chatBox.style.display = 'block';
 });
 
-input.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') {
-    e.preventDefault();
-    btn.click();
+async function sendQuestion() {
+  const question = input.value.trim();
+  if (!question || !ready || sending) return;
+  const current = version;
+  sending = true;
+  input.disabled = button.disabled = true;
+  try {
+    // Start only after a successful explanation and when the user asks a question.
+    if (!sessionId) {
+      const body = new FormData();
+      body.append('file', ready.file);
+      body.append('explanation', ready.explanation);
+      const response = await authFetch('/api/chat/start', { method: 'POST', headers: authHeaders(), body });
+      const data = await readResponse(response);
+      if (current !== version) return;
+      if (!data.session_id) throw new Error('No se pudo preparar el chat.');
+      sessionId = data.session_id;
+    }
+    if (current !== version) return;
+    addMessage('user', question);
+    input.value = '';
+    const response = await authFetch('/api/chat/ask', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ session_id: sessionId, question }),
+    });
+    const data = await readResponse(response);
+    if (current === version) addMessage('assistant', data.answer || 'Sin respuesta');
+  } catch (error) {
+    if (current === version) addMessage('assistant', error.message || 'No se pudo completar la consulta.');
+  } finally {
+    if (current === version) {
+      sending = false;
+      input.disabled = button.disabled = false;
+      input.focus();
+    }
+  }
+}
+
+button.addEventListener('click', sendQuestion);
+input.addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    sendQuestion();
   }
 });

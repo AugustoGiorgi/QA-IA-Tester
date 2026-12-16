@@ -17,7 +17,7 @@ SKILL_NAMES = frozenset({
 })
 APP_CONTRACT_SKILLS = frozenset({
     "casos-prueba", "documento-funcional", "evidencias", "playwright",
-    "sql-chat", "sql-datos",
+    "sql-chat", "sql-datos", "chat-documental",
 })
 
 
@@ -53,8 +53,9 @@ def skill_revision() -> str:
 
 def skill_messages(name: str, context: str, feedback: Optional[List[str]] = None) -> List[Dict[str, str]]:
     parts = [context]
-    if feedback:
-        parts.append("Retroalimentacion relevante:\n" + "\n\n".join(feedback))
+    unique_feedback = list(dict.fromkeys(item.strip() for item in (feedback or []) if item.strip()))
+    if unique_feedback:
+        parts.append("Retroalimentacion relevante:\n" + "\n\n".join(unique_feedback))
     return [
         {"role": "system", "content": load_skill(name)},
         {"role": "user", "content": "\n\n".join(parts)},

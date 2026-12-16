@@ -10,12 +10,13 @@ from pathlib import Path
 from typing import List, Dict, Optional
 from urllib.parse import quote
 
-from fastapi import FastAPI, UploadFile, File, Depends, HTTPException, Request
+from fastapi import FastAPI, UploadFile, File, Form, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse, JSONResponse, FileResponse, RedirectResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from dotenv import load_dotenv
+from openai import OpenAIError, RateLimitError, AuthenticationError, APITimeoutError, APIConnectionError
 from sqlalchemy.orm import Session
 
 from database import Base, engine, get_db
@@ -54,6 +55,12 @@ from utils.excel import to_excel_bytes
 
 load_dotenv()
 logger = logging.getLogger("qa_doc_analyzer")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(levelname)s %(name)s %(message)s"))
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 
 # --- App FASTAPI ---
 app = FastAPI(title="QA Doc Analyzer API")
@@ -62,6 +69,24 @@ app = FastAPI(title="QA Doc Analyzer API")
 @app.exception_handler(AIResponseError)
 async def incomplete_ai_response(request, exc):
     return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+
+@app.exception_handler(OpenAIError)
+async def provider_error(request, exc):
+    status = 502
+    detail = "El proveedor de IA no pudo completar la solicitud. Intenta nuevamente."
+    if isinstance(exc, RateLimitError):
+        status = 429
+        detail = ("El servicio de IA no tiene cuota disponible. Revisa el saldo y los limites de la cuenta."
+                  if getattr(exc, "code", None) == "insufficient_quota"
+                  else "La IA alcanzo su limite temporal de solicitudes. Espera un momento antes de reintentar.")
+    elif isinstance(exc, APITimeoutError):
+        status, detail = 504, "El proveedor de IA supero el tiempo de espera. Intenta con un documento mas pequeno."
+    elif isinstance(exc, AuthenticationError):
+        status, detail = 503, "La configuracion del servicio de IA requiere revision del administrador."
+    elif isinstance(exc, APIConnectionError):
+        status, detail = 503, "No se pudo conectar con el proveedor de IA. Intenta nuevamente mas tarde."
+    return JSONResponse(status_code=status, content={"detail": detail})
 
 # ⚠️ Desactivar redirects automáticos de barra final/inicial
 try:
@@ -118,8 +143,12 @@ if FRONTEND_DIR.exists():
 Base.metadata.create_all(bind=engine)
 
 # --- Helpers ---
-def get_recent_feedback_snippets(db: Session, limit: int = MAX_FEEDBACK_SNIPPETS) -> List[str]:
-    rows = db.query(Feedback).order_by(Feedback.created_at.desc()).limit(limit).all()
+def get_recent_feedback_snippets(db: Session, limit: int = MAX_FEEDBACK_SNIPPETS, source_doc_name: Optional[str] = None) -> List[str]:
+    if not source_doc_name:
+        return []
+    rows = db.query(Feedback).filter(
+        Feedback.source_doc_name == safe_filename(source_doc_name)
+    ).order_by(Feedback.created_at.desc()).limit(limit).all()
     snippets: List[str] = []
     for r in rows:
         if r.notes:
@@ -148,10 +177,14 @@ async def explain(
     tmp_path = await save_upload(file, DATA_DIR / filename)
     try:
         text = await run_in_threadpool(docx_to_text, str(tmp_path))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="No se pudo leer el DOCX. Verifica que no este danado.") from exc
     finally:
         tmp_path.unlink(missing_ok=True)
-    msgs = build_messages("entendimiento", "Documento funcional:\n" + text, get_recent_feedback_snippets(db))
-    explanation = await run_in_threadpool(complete, msgs)
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="El documento no contiene texto para analizar.")
+    msgs = build_messages("entendimiento", "Documento funcional:\n" + text, get_recent_feedback_snippets(db, source_doc_name=filename))
+    explanation = await run_in_threadpool(complete, msgs, operation="entendimiento")
 
     explanation = re.sub(r"\|", "", explanation)          # elimina tablas tipo |
     explanation = re.sub(r"-{2,}", "", explanation)       # elimina ----
@@ -305,7 +338,7 @@ async def testcases(
     if not text or len(text.strip()) < 40:
         raise HTTPException(status_code=400, detail="No se pudo extraer texto suficiente del DOCX.")
 
-    feedback = get_recent_feedback_snippets(db)
+    feedback = get_recent_feedback_snippets(db, source_doc_name=original_name)
     logger.info(
         "testcase_request_started request_id=%s filename=%s document_chars=%d feedback_snippets=%d",
         request_id,
@@ -332,7 +365,7 @@ async def testcases(
                 if int(elapsed) % 20 < 5:
                     logger.warning("testcase_generation_still_running request_id=%s elapsed_seconds=%.0f", request_id, elapsed)
         table_md = await generation
-    except AIResponseError:
+    except (AIResponseError, HTTPException, OpenAIError):
         raise
     except Exception as exc:
         logger.error("Fallo generación IA de casos request_id=%s filename=%s error=%s\n%s", request_id, original_name, type(exc).__name__, traceback.format_exc())
@@ -377,8 +410,8 @@ async def testcases(
 @app.post("/api/feedback", response_model=FeedbackOut)
 async def upload_feedback(
     file: UploadFile = File(...),
-    source_doc_name: Optional[str] = None,
-    notes: Optional[str] = None,
+    source_doc_name: Optional[str] = Form(None),
+    notes: Optional[str] = Form(None),
     db: Session = Depends(get_db)
 ):
     if not (file.filename or "").lower().endswith(".xlsx"):
@@ -389,7 +422,7 @@ async def upload_feedback(
 
     row = Feedback(
         filename=filename,
-        source_doc_name=source_doc_name,
+        source_doc_name=safe_filename(source_doc_name) if source_doc_name else None,
         notes=notes,
         stored_path=str(dest)
     )

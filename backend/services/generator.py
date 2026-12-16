@@ -1,23 +1,35 @@
 # backend/services/generator.py
-import json
-import re
 from typing import Dict, Any, List, Optional
 from docx import Document
 from docx.shared import Pt
 from docx.enum.text import WD_BREAK
 
-from services.ai import build_messages, complete
+from services.ai import AIResponseError, build_messages, complete, json_object
 
 def _safe_json_loads(text: str) -> Dict[str, Any]:
-    # intenta extraer el primer bloque JSON válido
-    m = re.search(r"\{.*\}", text, flags=re.S)
-    if not m:
-        return {}
-    candidate = m.group(0)
-    try:
-        return json.loads(candidate)
-    except Exception:
-        return {}
+    data = json_object(text)
+    lists = {
+        "Objetivos", "Alcance", "FueraDeAlcance", "Actores", "ReglasDeNegocio", "CasosBorde",
+        "DatosDePrueba", "CriteriosDeAceptacionGlobales", "RequisitosNoFuncionales",
+        "Dependencias", "Integraciones", "Supuestos", "Riesgos",
+    }
+    valid = all(isinstance(data.get(key), str) for key in ("Titulo", "ResumenEjecutivo"))
+    valid = valid and all(isinstance(data.get(key), list) and all(isinstance(item, str) for item in data[key]) for key in lists)
+    stories = data.get("HistoriasDeUsuario")
+    flows = data.get("Flujos")
+    valid = valid and isinstance(stories, list) and all(
+        isinstance(story, dict) and all(isinstance(story.get(key), str) for key in ("ID", "Como", "Quiero", "Para"))
+        and isinstance(story.get("CriteriosDeAceptacion"), list)
+        and all(isinstance(item, str) for item in story["CriteriosDeAceptacion"]) for story in (stories or [])
+    )
+    valid = valid and isinstance(flows, dict) and isinstance(flows.get("Principal"), list) and isinstance(flows.get("Alternativos"), list)
+    if valid:
+        valid = all(isinstance(item, str) for item in flows["Principal"]) and all(
+            isinstance(path, list) and all(isinstance(item, str) for item in path) for path in flows["Alternativos"]
+        )
+    if not valid:
+        raise AIResponseError("El documento generado no tiene la estructura requerida. No se guardo una version incompleta.")
+    return data
 
 def generate_functional_json(context: Dict[str, Any], feedback_snippets: Optional[List[str]] = None) -> Dict[str, Any]:
     ctx_lines = []
@@ -31,15 +43,9 @@ def generate_functional_json(context: Dict[str, Any], feedback_snippets: Optiona
     ctx = "\n".join(ctx_lines)
 
     messages = build_messages("documento-funcional", f"Contexto de negocio/alcance:\n{ctx}", feedback_snippets)
-    resp = complete(messages, temperature=0.1)
+    resp = complete(messages, temperature=0.1, operation="documento-funcional", response_format={"type": "json_object"})
     data = _safe_json_loads(resp)
-    return data or {
-        "Titulo": context.get("titulo", "Documento Funcional"),
-        "ResumenEjecutivo": context.get("contexto", "") or "Resumen no provisto.",
-        "Objetivos": [context.get("objetivos", "")] if context.get("objetivos") else [],
-        "Alcance": [context.get("alcance", "")] if context.get("alcance") else [],
-        "Actores": context.get("actores", []) or [],
-    }
+    return data
 
 def _add_heading(doc: Document, text: str, level: int):
     run = doc.add_heading(level=level).add_run(text)

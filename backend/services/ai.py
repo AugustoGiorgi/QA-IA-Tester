@@ -1,4 +1,6 @@
 import os
+import json
+import logging
 from typing import Any, List, Dict, Optional
 from dotenv import load_dotenv
 from openai import AsyncOpenAI, OpenAI
@@ -11,14 +13,37 @@ REASONING_EFFORT = os.getenv("OPENAI_REASONING_EFFORT", "medium")
 MAX_COMPLETION_TOKENS = int(os.getenv("OPENAI_MAX_COMPLETION_TOKENS", "16000"))
 client = OpenAI(timeout=180.0, max_retries=1)
 async_client = AsyncOpenAI(timeout=180.0, max_retries=1)
+logger = logging.getLogger("qa_doc_analyzer.ai")
 
 
 class AIResponseError(ValueError):
     """An incomplete result must not become a downloadable artifact."""
 
 
+def _record_usage(response: Any, operation: str) -> None:
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        details = getattr(usage, "prompt_tokens_details", None)
+        logger.info(
+            "ai_usage operation=%s model=%s input_tokens=%s cached_tokens=%s output_tokens=%s",
+            operation, MODEL, getattr(usage, "prompt_tokens", None),
+            getattr(details, "cached_tokens", None), getattr(usage, "completion_tokens", None),
+        )
+
+
+def json_object(text: str) -> Dict[str, Any]:
+    try:
+        result = json.loads(text)
+    except (ValueError, TypeError) as exc:
+        raise AIResponseError("La IA no devolvio un JSON valido. No se genero un archivo incompleto.") from exc
+    if not isinstance(result, dict):
+        raise AIResponseError("La IA no devolvio el objeto esperado. Intenta nuevamente.")
+    return result
+
+
 def chat_completion(messages: List[Dict[str, Any]], max_tokens: int = MAX_COMPLETION_TOKENS,
-                    temperature: float = 0.2, response_format: Optional[Dict[str, str]] = None):
+                    temperature: float = 0.2, response_format: Optional[Dict[str, str]] = None,
+                    operation: str = "general"):
     options: Dict[str, Any] = {"model": MODEL, "messages": messages}
     if MODEL.startswith("gpt-5"):
         # extra_body keeps the installed SDK compatible with the newer API fields.
@@ -31,6 +56,7 @@ def chat_completion(messages: List[Dict[str, Any]], max_tokens: int = MAX_COMPLE
     if response_format is not None:
         options["response_format"] = response_format
     response = client.chat.completions.create(**options)
+    _record_usage(response, operation)
     if not response.choices:
         raise AIResponseError("La IA no devolvio un resultado. Intenta nuevamente.")
     choice = response.choices[0]
@@ -51,8 +77,9 @@ def build_messages(
 ) -> List[Dict[str, str]]:
     return skill_messages(skill_name, doc_text, feedback_snippets)
 
-def complete(messages: List[Dict[str, str]], temperature: float = 0.2) -> str:
-    resp = chat_completion(messages, temperature=temperature)
+def complete(messages: List[Dict[str, str]], temperature: float = 0.2, operation: str = "general",
+             response_format: Optional[Dict[str, str]] = None) -> str:
+    resp = chat_completion(messages, temperature=temperature, operation=operation, response_format=response_format)
     return resp.choices[0].message.content or ""
 
 
@@ -61,6 +88,7 @@ async def chat_completion_async(
     max_tokens: int = MAX_COMPLETION_TOKENS,
     temperature: float = 0.2,
     response_format: Optional[Dict[str, str]] = None,
+    operation: str = "general",
 ):
     options: Dict[str, Any] = {"model": MODEL, "messages": messages}
     if MODEL.startswith("gpt-5"):
@@ -73,6 +101,7 @@ async def chat_completion_async(
     if response_format is not None:
         options["response_format"] = response_format
     response = await async_client.chat.completions.create(**options)
+    _record_usage(response, operation)
     if not response.choices:
         raise AIResponseError("La IA no devolvio un resultado. Intenta nuevamente.")
     choice = response.choices[0]
@@ -85,6 +114,6 @@ async def chat_completion_async(
     return response
 
 
-async def complete_async(messages: List[Dict[str, str]], temperature: float = 0.2) -> str:
-    response = await chat_completion_async(messages, temperature=temperature)
+async def complete_async(messages: List[Dict[str, str]], temperature: float = 0.2, operation: str = "general") -> str:
+    response = await chat_completion_async(messages, temperature=temperature, operation=operation)
     return response.choices[0].message.content or ""

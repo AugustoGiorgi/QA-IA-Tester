@@ -146,9 +146,9 @@ async def ask(payload: AskIn):
     msgs = build_messages("chat-calidad", user_prompt)
     try:
         if inspect.iscoroutinefunction(complete):
-            answer = await complete(msgs)
+            answer = await complete(msgs, operation="chat-calidad")
         else:
-            answer = complete(msgs)
+            answer = complete(msgs, operation="chat-calidad")
     except Exception as e:
         tb = traceback.format_exc(limit=4)
         raise HTTPException(

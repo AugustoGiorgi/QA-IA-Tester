@@ -205,13 +205,13 @@ def render_answer(message: str, data: Dict[str, Any]) -> str:
             "role": "user",
             "content": f"""
 Datos:
-{json.dumps(data)}
+{json.dumps(data, ensure_ascii=False, separators=(',', ':'))}
 
 Pregunta:
 {message}
 """
         }
-    ])
+    ], operation="chat-proyectos")
 
 # ---------- Contexto ----------
 

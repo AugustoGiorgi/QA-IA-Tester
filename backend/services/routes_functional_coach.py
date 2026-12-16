@@ -78,7 +78,7 @@ def _is_done(state: Dict[str, Any]) -> bool:
 
 # --- Compatibilidad: tu complete(msgs) puede devolver str o dict ---
 def _complete_compat(msgs) -> str:
-    out = complete(msgs)  # sin max_tokens
+    out = complete(msgs, operation="coach-funcional")
     if isinstance(out, dict):
         # por si tu wrapper devuelve algo tipo {"content": "..."} o {"text": "..."}
         out = out.get("content") or out.get("text") or ""
