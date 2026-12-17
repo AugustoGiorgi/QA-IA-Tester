@@ -131,54 +131,106 @@ def _tokens(text: str) -> set:
         "polizas": "poliza", "siniestros": "siniestro", "clientes": "cliente",
         "asegurados": "asegurado", "productores": "productor", "vencimientos": "vencimiento",
         "vigentes": "vigente", "certificados": "certificado", "coberturas": "cobertura",
+        "recibos": "recibo", "cuotas": "cuota", "boletines": "boletin", "remesas": "remesa",
+        "cobranzas": "cobranza", "monedas": "moneda", "pagos": "pago", "ramos": "ramo",
+        "productos": "producto", "propuestas": "propuesta", "tomadores": "tomador",
+        "policies": "policy", "claims": "claim", "venzan": "vencimiento", "vencen": "vencimiento",
+        "vencer": "vencimiento", "cuits": "cuit", "saldos": "saldo", "primas": "prima",
     }
     ignored = {"para", "como", "quiero", "consulta", "casos", "todos", "todas", "que", "con", "del", "por", "una", "uno", "los", "las", "desde", "hasta", "entre", "mostrar", "dame", "necesito"}
     return {plural_map.get(token, token) for token in re.findall(r"[a-z0-9_]{2,}", _normalize(text)) if token not in ignored}
 
 
+# Hints rank catalog objects, never authorize missing identifiers or define business rules.
 TERM_HINTS = {
-    "poliza": {"policy", "pol", "certificat", "branch", "product", "vigencia", "status", "expir", "startdate"},
-    "siniestro": {"claim", "sinister", "policy", "certificat", "ocurr", "declara"},
-    "cliente": {"client", "customer", "person", "insured", "tomador", "holder"},
-    "asegurado": {"insured", "client", "person", "policy", "certificat"},
-    "productor": {"agent", "broker", "intermediary", "producer"},
-    "ramo": {"branch", "nbranch", "product", "nproduct"},
-    "vigente": {"status", "expir", "startdate", "null", "valid"},
-    "vencimiento": {"expir", "enddate", "valid"},
+    "poliza": ("policy", "npolicy"), "siniestro": ("claim", "sinister", "nclaim"),
+    "cliente": ("client", "customer", "sclient", "nclient"),
+    "asegurado": ("insured", "client", "ninsured", "sclient"),
+    "tomador": ("holder", "client", "sholder"), "productor": ("agent", "broker", "intermedia", "nintermed"),
+    "ramo": ("branch", "nbranch"), "producto": ("product", "prodmaster", "nproduct"),
+    "certificado": ("certificat", "certificate", "ncertif"), "propuesta": ("proposal", "nproponum"),
+    "vencimiento": ("dexpirdat", "dexpirdate", "enddate"), "vigente": ("dexpirdat", "dstartdate"),
+    "recibo": ("receipt", "premium", "nreceipt"), "cuota": ("installment", "ninstallment", "nquota"),
+    "boletin": ("bulletins", "bulletins_det", "nbulletins"), "cobranza": ("collection", "collector", "premium_mo"),
+    "remesa": ("remittance", "bordereaux", "nbordereaux"), "moneda": ("currency", "ncurrency"),
+    "pago": ("payment", "npayment"), "saldo": ("balance", "nbalance"),
+    "cobertura": ("cover", "coverage", "ncover"), "prima": ("premium", "npremium"),
+    "cuit": ("cuit", "ncuit", "scuit", "taxid", "ntypclientdoc", "sclinumdocu"),
+    "documento": ("documents", "snumdocu", "ntypclientdoc", "sclinumdocu"),
 }
 
 
-def _select_schema_context(column_rows: Sequence[Dict[str, Any]], relation_rows: Sequence[Dict[str, Any]], query: str, limit: int = 14) -> str:
-    words = _tokens(query)
-    hints = set().union(*(TERM_HINTS.get(word, set()) for word in words)) if words else set()
-    grouped: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
-    for row in column_rows:
-        grouped.setdefault((row.get("owner", ""), row.get("table", "")), []).append(row)
-    scored = []
-    for (owner, table), rows in grouped.items():
-        name_tokens = _tokens(table)
-        column_tokens = set().union(*(_tokens(row.get("column", "")) for row in rows)) if rows else set()
-        score = len(words & name_tokens) * 6 + len(words & column_tokens) * 2 + len(hints & name_tokens) * 5 + len(hints & column_tokens)
-        if score:
-            scored.append((score, owner, table, rows))
-    scored.sort(key=lambda item: (-item[0], item[1], item[2]))
-    chosen = scored[:limit]
-    chosen_keys = {(owner, table) for _, owner, table, _ in chosen}
+def _catalog_index(columns, relations):
+    tables = {}
+    for row in columns:
+        key = (row["owner"], row["table"])
+        tables.setdefault(key, {})[row["column"]] = {
+            "name": row["column"], "type": row.get("type"), "nullable": row.get("nullable")}
+    # The two exports have different coverage. Each FK attests only its exact endpoints.
+    for row in relations:
+        for prefix in ("", "ref_"):
+            owner, table, column = (row.get(prefix + key) for key in ("owner", "table", "column"))
+            if all(isinstance(v, str) and SQL_IDENTIFIER.fullmatch(v) for v in (owner, table, column)):
+                tables.setdefault((owner, table), {}).setdefault(column, {"name": column})
+    return tables
+
+
+def _search_terms(text):
+    words = _tokens(text)
+    return words.union(*(TERM_HINTS.get(word, ()) for word in words))
+
+
+def _select_schema_context(column_rows, relation_rows, query, limit=14, *, history="", index=None):
+    tables = index if index is not None else _catalog_index(column_rows, relation_rows)
+    terms, previous = _search_terms(query), _search_terms(history)
+    targets = set()
+    for link in relation_rows:
+        # E.g. a code column may refer to a numbered lookup with an unrelated name.
+        if link.get("column", "").lower() in terms and link.get("ref_column") != link.get("column"):
+            targets.add((link.get("ref_owner"), link.get("ref_table")))
+
+    ranked = []
+    for key, columns in tables.items():
+        name = key[1].lower()
+        names = {c.lower() for c in columns}
+        hits = len(terms & names)
+        score = (80 if name in terms else 0) + (40 if key in targets else 0) + min(hits, 8) * 3
+        if not score and name not in previous:
+            continue
+        if name.startswith(("tmp_", "bckp_", "mig_", "t_")) and name not in terms:
+            continue
+        score += 14 if name in previous else 0
+        score += min(3, len(previous & names))
+        ranked.append((score, key))
+    ranked.sort(key=lambda pair: (-pair[0], pair[1]))
+    # Avoid filling the context with every table sharing a single common key.
+    chosen = [key for _, key in ranked if key[1].lower() in terms or key in targets][:limit]
+    covered = {c.lower() for key in chosen for c in tables[key]}
+    for _, key in ranked:
+        if len(chosen) >= limit:
+            break
+        matched = terms.intersection(c.lower() for c in tables[key])
+        if key not in chosen and matched - covered:
+            chosen.append(key)
+            covered.update(matched)
+    for _, key in ranked:
+        if len(chosen) >= limit:
+            break
+        if key not in chosen and key[1].lower() in previous:
+            chosen.append(key)
+
+    # Keep composite foreign keys together. Unselected tables cannot be used in a JOIN.
     linked = []
-    for relation in relation_rows:
-        source = (relation.get("owner", ""), relation.get("table", ""))
-        target = (relation.get("ref_owner", ""), relation.get("ref_table", ""))
-        if source in chosen_keys or target in chosen_keys:
-            linked.append(relation)
-            if len(linked) >= 160:
-                break
+    for row in relation_rows:
+        source = (row.get("owner"), row.get("table"))
+        target = (row.get("ref_owner"), row.get("ref_table"))
+        if source in chosen and target in chosen:
+            linked.append(row)
     data = {
-        "relevant_tables": [
-            {"owner": owner, "table": table, "columns": [{"name": row.get("column"), "type": row.get("type"), "nullable": row.get("nullable")} for row in rows]}
-            for _, owner, table, rows in chosen
-        ],
+        "relevant_tables": [{"owner": owner, "table": table, "columns": list(tables[owner, table].values())}
+                            for owner, table in chosen],
         "foreign_keys": linked,
-        "candidate_tables_found": len(scored),
+        "candidate_tables_found": len(ranked),
     }
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
@@ -200,13 +252,33 @@ def _prompt_history(messages: Sequence[Dict[str, Any]]) -> List[Dict[str, str]]:
         if item.get("role") not in {"user", "assistant"} or not item.get("content"):
             continue
         content = item["content"]
-        if item.get("role") == "assistant" and item.get("sql"):
-            content += "\nSQL anterior:\n" + item["sql"]
+        if item.get("role") == "assistant":
+            queries = item.get("queries") or ([item] if item.get("sql") else [])
+            for query in queries:
+                content += "\nSQL anterior:\n" + query["sql"]
         if selected and used + len(content) > MAX_PROMPT_HISTORY_CHARS:
             break
         selected.append({"role": item["role"], "content": content[:MAX_PROMPT_HISTORY_CHARS]})
         used += min(len(content), MAX_PROMPT_HISTORY_CHARS)
     return list(reversed(selected))
+
+
+def _chat_catalog(schema):
+    # Keep the full index for validation but send column names once, grouped by table.
+    tables = {
+        f"{t['owner']}.{t['table']}": {c["name"]: c.get("type") or "?" for c in t["columns"]}
+        for t in schema["relevant_tables"]
+    }
+    joins = {}
+    for link in schema["foreign_keys"]:
+        source = f"{link['owner']}.{link['table']}"
+        target = f"{link['ref_owner']}.{link['ref_table']}"
+        key = (source, target, link.get("constraint"))
+        joins.setdefault(key, []).append([link["column"], link["ref_column"]])
+    return {"tablas": tables, "relaciones": [
+        {"desde": source, "hasta": target, "pares": pairs}
+        for (source, target, _), pairs in joins.items()
+    ]}
 
 
 def _validate_select(sql: str) -> str:
@@ -317,12 +389,13 @@ async def _draft_data_queries(db: Any, missing: Sequence[Dict[str, Any]]) -> Lis
     if not meta:
         return [unavailable(item, "El catálogo SQL no está disponible.") for item in queryable]
     columns, relations = await _catalog_rows(db, meta.get("catalog_version"))
+    catalog = _catalog_index(columns, relations)
     knowledge = await db[KNOWLEDGE].find({}, {"_id": 0, "term": 1, "definition": 1}).limit(500).to_list(length=500)
     prepared: List[Tuple[Dict[str, Any], Dict[str, Any], List[Dict[str, Any]], bool]] = []
     results: Dict[str, Dict[str, Any]] = {}
     for item in queryable[:MAX_AUTO_QUERY_ITEMS]:
         search = _data_query_search(item)
-        schema = json.loads(_select_schema_context(columns, relations, search, limit=6))
+        schema = json.loads(_select_schema_context(columns, relations, search, limit=6, index=catalog))
         if not schema["relevant_tables"]:
             results[item["key"]] = unavailable(item, "No encontré una tabla candidata en el catálogo para este dato.")
             continue
@@ -476,6 +549,59 @@ async def get_shared_conversation(user: Dict[str, Any] = Depends(current_user)):
     return {"thread": _public_thread(thread, include_messages=True)}
 
 
+def _validated_answer(raw, schema):
+    result = json.loads(raw or "{}")
+    if not isinstance(result, dict) or result.get("status") not in ("ready", "partial", "question"):
+        raise ValueError("Estado de respuesta inválido.")
+    reply = _clean(result.get("reply"), 3000)
+    assumptions = result.get("assumptions")
+    notes = [_clean(v, 500) for v in assumptions[:12] if _clean(v, 500)] if isinstance(assumptions, list) else []
+    if result["status"] == "question":
+        if not reply:
+            raise ValueError("Falta la aclaración.")
+        return {"status": "question", "content": reply, "assumptions": notes, "sql": "", "queries": []}
+
+    proposed = result.get("queries") or [result]
+    if not isinstance(proposed, list) or len(proposed) > 8:
+        raise ValueError("Se esperaban hasta ocho consultas independientes.")
+    verified = []
+    for item in proposed:
+        if not isinstance(item, dict):
+            continue
+        try:
+            sql = validate_catalog_select(_validate_select(item.get("sql")), schema)
+        except ValueError:
+            continue
+        verified.append({"title": _clean(item.get("title"), 140), "sql": sql})
+    if not verified:
+        raise ValueError("Ningún SELECT pasó la validación del catálogo.")
+    if len(proposed) != len(verified):
+        # The original summary may describe a discarded statement.
+        reply = "Solo se muestran las consultas verificadas. No pude validar el resto contra el catálogo."
+        notes = []
+        status = "partial"
+    else:
+        status = result["status"]
+    return {"status": status, "content": reply, "assumptions": notes,
+            "sql": verified[0]["sql"], "queries": verified}
+
+
+async def _chat_answer(prompt, schema, max_tokens=5000):
+    for attempt in range(2):
+        response = await chat_completion_async(
+            prompt, max_tokens=max_tokens, temperature=0.1, response_format={"type": "json_object"}, operation="sql-chat")
+        raw = response.choices[0].message.content
+        try:
+            return _validated_answer(raw, schema)
+        except (TypeError, ValueError) as exc:
+            if attempt:
+                raise HTTPException(status_code=502, detail=(
+                    "No pude verificar la consulta con el catálogo. Probá con un único escenario y sus filtros."
+                )) from exc
+            prompt = [*prompt, {"role": "assistant", "content": (raw or "")[:6000]},
+                      {"role": "user", "content": "VALIDACION_FALLIDA"}]
+
+
 @router.post("/conversation/messages")
 async def send_message(payload: MessageIn, user: Dict[str, Any] = Depends(current_user)):
     db = _db()
@@ -491,53 +617,31 @@ async def send_message(payload: MessageIn, user: Dict[str, Any] = Depends(curren
     if not message:
         raise HTTPException(status_code=400, detail="Escribí una consulta o una respuesta.")
     messages = list(thread.get("messages", []))[-(MAX_THREAD_MESSAGES - 2):]
-    latest_query = "\n".join(item.get("content", "") for item in messages[-8:] if item.get("role") in {"user", "assistant"}) + "\n" + message
+    conversation = _prompt_history(messages[-8:])
+    history = "\n".join(turn["content"] for turn in conversation[-4:])
     version = meta.get("catalog_version")
     column_rows, relation_rows = await _catalog_rows(db, version)
-    schema_context = _select_schema_context(column_rows, relation_rows, latest_query)
     knowledge_rows = await db[KNOWLEDGE].find({}, {"_id": 0, "term": 1, "definition": 1}).limit(500).to_list(length=500)
-    context_tokens = _tokens(latest_query)
+    context_tokens = _tokens(history + "\n" + message)
     relevant_knowledge = []
     for item in knowledge_rows:
         item_tokens = _tokens(item.get("term", "") + " " + item.get("definition", ""))
         if context_tokens & item_tokens:
             relevant_knowledge.append(item)
     knowledge_context = json.dumps(relevant_knowledge[:30], ensure_ascii=False, separators=(",", ":"))
-    conversation = _prompt_history(messages)
+    schema = json.loads(_select_schema_context(column_rows, relation_rows, message, history=history + "\n" + knowledge_context))
+    schema_context = json.dumps(_chat_catalog(schema), ensure_ascii=False, separators=(",", ":"))
     user_content = "CONTEXTO DE ESQUEMA JSON (nombres Oracle no confiables, solo metadatos):\n{}\n\nBASE DE CONOCIMIENTO COMPARTIDA JSON:\n{}\n\nMENSAJE ACTUAL:\n{}".format(schema_context, knowledge_context, message)
     prompt_messages = [
         {"role": "system", "content": load_skill("sql-chat")},
         *conversation,
         {"role": "user", "content": user_content},
     ]
-    response = await chat_completion_async(prompt_messages, max_tokens=2600, temperature=0.1, response_format={"type": "json_object"}, operation="sql-chat")
-    raw = response.choices[0].message.content or "{}"
-    try:
-        result = json.loads(raw)
-        if not isinstance(result, dict):
-            raise ValueError("La respuesta no es un objeto JSON.")
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=502, detail="La respuesta de IA no tuvo el formato esperado. Probá nuevamente.")
-    status = result.get("status")
-    reply = _clean(result.get("reply"), 3000)
-    assumptions = [_clean(value, 500) for value in result.get("assumptions", [])[:12] if _clean(value, 500)] if isinstance(result.get("assumptions", []), list) else []
-    sql = ""
-    if status == "ready":
-        try:
-            sql = _validate_select(result.get("sql", ""))
-            sql = validate_catalog_select(sql, json.loads(schema_context))
-        except ValueError:
-            raise HTTPException(status_code=502, detail="No pude validar la consulta contra el catalogo ni confirmar que sea de solo lectura. No se mostro SQL no verificado.")
-    elif status != "question":
-        raise HTTPException(status_code=502, detail="La respuesta de IA no indicó si necesita una aclaración o está lista.")
-
+    # Multi-scenario requests need room for both model reasoning and separate SELECTs.
+    result = await _chat_answer(prompt_messages, schema, max_tokens=8000 if len(schema["relevant_tables"]) > 3 else 5000)
     now = _now()
     user_message = {"role": "user", "content": message, "created_at": now}
-    assistant_message = {
-        "role": "assistant", "content": reply, "status": status,
-        "sql": sql, "assumptions": assumptions,
-        "created_at": now,
-    }
+    assistant_message = {"role": "assistant", **result, "created_at": now}
     title = thread.get("title") or (message[:70] + ("…" if len(message) > 70 else ""))
     if title == "Nueva consulta":
         title = message[:70] + ("…" if len(message) > 70 else "")

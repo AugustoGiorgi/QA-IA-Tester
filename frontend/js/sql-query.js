@@ -16,6 +16,12 @@ async function request(url, options = {}) {
 
 function showNotice(message = '') { $('chatNotice').textContent = message; }
 
+function queriesFor(message) {
+  if (message?.role !== 'assistant') return [];
+  if (message.queries?.length) return message.queries;
+  return message.sql ? [{ sql: message.sql }] : [];
+}
+
 function renderMessages() {
   const host = $('messages');
   if (!state.messages.length) {
@@ -24,22 +30,36 @@ function renderMessages() {
   }
   host.innerHTML = state.messages.map((message, index) => {
     const role = message.role === 'user' ? 'user' : 'assistant';
-    const sql = role === 'assistant' && message.sql ? `<pre>${escapeHtml(message.sql)}</pre><button class="sql-button secondary sql-copy" type="button" data-copy="${index}">Copiar SELECT</button>` : '';
+    const sql = queriesFor(message).map((query, position) => `
+      <div class="sql-result">
+        <div class="sql-result-head">
+          <span>${escapeHtml(query.title || 'Consulta SQL')}</span>
+          <button class="sql-button secondary sql-copy" type="button" data-copy="${index}" data-query="${position}">Copiar SELECT</button>
+        </div>
+        <pre>${escapeHtml(query.sql)}</pre>
+      </div>`).join('');
     const assumptions = message.assumptions?.length ? `<ul class="sql-assumptions">${message.assumptions.map(item => `<li>${escapeHtml(item)}</li>`).join('')}</ul>` : '';
-    return `<article class="sql-message" data-role="${role}"><strong>${role === 'user' ? 'Vos' : message.status === 'ready' ? 'SELECT listo para revisar' : 'Asistente QA'}</strong><p>${escapeHtml(message.content)}</p>${sql}${assumptions}</article>`;
+    const label = message.status === 'partial' ? 'Resultado parcial' : message.status === 'ready' ? 'SQL para revisar' : 'Asistente QA';
+    return `<article class="sql-message" data-role="${role}"><strong>${role === 'user' ? 'Vos' : label}</strong><p>${escapeHtml(message.content)}</p>${sql}${assumptions}</article>`;
   }).join('');
   host.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', async () => {
-    const sql = state.messages[Number(button.dataset.copy)]?.sql;
+    const sql = queriesFor(state.messages[Number(button.dataset.copy)])[Number(button.dataset.query)]?.sql;
     if (!sql) return;
     try { await navigator.clipboard.writeText(sql); button.textContent = 'Copiado'; }
-    catch { showNotice('No se pudo copiar automáticamente. Seleccioná el SQL y copialo.'); }
+    catch {
+      const range = document.createRange();
+      range.selectNodeContents(button.closest('.sql-result').querySelector('pre'));
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      button.textContent = 'Seleccionado';
+    }
+    setTimeout(() => { button.textContent = 'Copiar SELECT'; }, 1800);
   }));
 }
 
 async function loadCatalogStatus() {
   const data = await request('/api/sql-assistant/status');
   state.catalogLoaded = Boolean(data.loaded);
-  $('sendMessage').disabled = !state.catalogLoaded;
   if (!state.catalogLoaded) showNotice('No se pudo cargar el catálogo.');
 }
 
@@ -82,8 +102,9 @@ $('messageForm').addEventListener('submit', async event => {
   const input = $('userMessage');
   const button = $('sendMessage');
   const message = input.value.trim();
-  if (!message || !state.catalogLoaded) return;
+  if (!message || !state.catalogLoaded || button.disabled) return;
   button.disabled = true;
+  input.readOnly = true;
   showNotice('Analizando la consulta…');
   try {
     const data = await request('/api/sql-assistant/conversation/messages', {
@@ -93,8 +114,11 @@ $('messageForm').addEventListener('submit', async event => {
     state.messages = data.thread.messages || [];
     renderMessages();
     showNotice('');
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      $('messages').lastElementChild?.scrollIntoView({ block: 'nearest' });
+    }));
   } catch (error) { showNotice(error.message); }
-  finally { button.disabled = false; input.focus(); }
+  finally { button.disabled = false; input.readOnly = false; input.focus({ preventScroll: true }); }
 });
 
 document.querySelectorAll('.sql-tab').forEach(button => button.addEventListener('click', async () => {
@@ -132,6 +156,6 @@ async function init() {
     await loadCatalogStatus();
     await loadConversation();
   } catch (error) { showNotice(error.message); }
-  renderMessages();
+  $('sendMessage').disabled = !state.catalogLoaded;
 }
 init();

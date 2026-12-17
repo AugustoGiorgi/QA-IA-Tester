@@ -23,7 +23,7 @@ const tools = [
   { id: 'postman', roles: ['qa'], label: 'Postman', href: '/app/postman.html?v=20261020-1' },
     { id: 'karate', roles: ['qa'], label: 'Karate', href: '/app/karate.html?v=20261020-1' },
   { id: 'evidencias', roles: ['qa'], label: 'Evidencias QA', href: '/app/evidencias.html?v=20261020-1' },
-  { id: 'sql-query', roles: ['qa'], label: 'Consultas SQL', href: '/app/sql-query.html?v=20261019-1' },
+  { id: 'sql-query', roles: ['qa'], label: 'Consultas SQL', href: '/app/sql-query.html?v=20261217-2' },
 ];
 
 

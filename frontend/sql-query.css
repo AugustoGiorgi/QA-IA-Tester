@@ -31,7 +31,13 @@
 .sql-message strong { display: block; margin-bottom: 5px; color: #bfdbfe; font-size: .77rem; }
 .sql-message p { margin: 0; color: #e2e8f0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .sql-message pre { max-width: 100%; margin: 10px 0 0; padding: 12px; overflow-x: auto; border: 1px solid #253044; border-radius: 6px; color: #dbeafe; background: #070d18; font: .82rem/1.55 Consolas, "Courier New", monospace; white-space: pre; }
-.sql-message .sql-copy { margin-top: 8px; }
+.sql-container, .sql-view, .sql-messages, .sql-message { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.sql-view[hidden] { display: none; }
+.sql-result { margin-top: 14px; }
+.sql-result-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: .86rem; font-weight: 600; color: #dbeafe; overflow-wrap: anywhere; }
+.sql-message .sql-copy { flex: 0 0 130px; }
+.sql-message pre { box-sizing: border-box; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sql-composer:has(textarea[readonly]) .sql-notice { color: #bfdbfe; }
 .sql-assumptions { margin: 9px 0 0; padding-left: 18px; color: #cbd5e1; font-size: .8rem; }
 .sql-composer { display: grid; gap: 7px; padding: 12px; border: 1px solid var(--shell-line); border-radius: 7px; background: rgba(17,24,39,.82); }
 .sql-composer textarea { resize: vertical; min-height: 82px; }

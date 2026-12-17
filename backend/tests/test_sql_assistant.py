@@ -16,6 +16,9 @@ from services.sql_assistant import (
     _csv_records,
     _schema_table,
     _select_schema_context,
+    _chat_catalog,
+    _validated_answer,
+    _chat_answer,
     _catalog_rows,
     _prompt_history,
     _compile_data_query,
@@ -73,6 +76,66 @@ class SqlAssistantTests(unittest.TestCase):
         columns = [{"owner": "INSUDB", "table": "POLICY", "column": "NPOLICY", "type": "NUMBER"}]
         result = _select_schema_context(columns, [], "pólizas vigentes")
         self.assertIn('"table":"POLICY"', result)
+
+    def test_foreign_keys_supply_only_attested_columns_and_whole_joins(self):
+        relations = [
+            {"owner": "QA", "table": "PREMIUM", "column": column, "ref_owner": "QA",
+             "ref_table": "CERTIFICAT", "ref_column": column, "constraint": "FK_CERT"}
+            for column in ("NBRANCH", "NPRODUCT", "NPOLICY", "NCERTIF")
+        ] + [
+            {"owner": "QA", "table": "BULLETINS_DET", "column": "NRECEIPT",
+             "ref_owner": "QA", "ref_table": "PREMIUM", "ref_column": "NRECEIPT"},
+            {"owner": "QA", "table": "PREMIUM", "column": "SCLIENT",
+             "ref_owner": "QA", "ref_table": "CLIENT", "ref_column": "SCLIENT"},
+        ]
+        schema = json.loads(_select_schema_context([], relations, "recibos con boletín y certificados de clientes"))
+        compact = _chat_catalog(schema)
+        self.assertEqual(compact["tablas"]["QA.CLIENT"], {"SCLIENT": "?"})
+        self.assertIn("NRECEIPT", compact["tablas"]["QA.PREMIUM"])
+        join = next(row for row in compact["relaciones"] if row["hasta"] == "QA.CERTIFICAT")
+        self.assertEqual(len(join["pares"]), 4)
+        valid = "SELECT p.NRECEIPT FROM QA.PREMIUM p WHERE ROWNUM <= 20"
+        answer = _validated_answer(json.dumps({"status": "ready", "sql": valid}), schema)
+        self.assertEqual(answer["sql"], valid)
+        with self.assertRaises(ValueError):
+            _validated_answer(json.dumps({"status": "ready", "sql": "SELECT c.CUIT FROM QA.CLIENT c"}), schema)
+
+    def test_current_request_outranks_unrelated_history_and_finds_currency_reference(self):
+        relations = [{"owner": "QA", "table": "OPERACION", "column": "NCURRENCY",
+                      "ref_owner": "QA", "ref_table": "TABLE11", "ref_column": "NCODIGINT"}]
+        columns = [{"owner": "QA", "table": "CLAIM", "column": "NCLAIM", "type": "NUMBER"}]
+        schema = json.loads(_select_schema_context(columns, relations, "dos códigos de moneda",
+                                                   limit=2, history="siniestros"))
+        self.assertEqual(set(_chat_catalog(schema)["tablas"]), {"QA.OPERACION", "QA.TABLE11"})
+        self.assertEqual(len(schema["foreign_keys"]), 1)
+
+    def test_document_candidates_do_not_imply_a_confirmed_cuit_column(self):
+        columns = [{"owner": "QA", "table": "MASSIVE_POLICY", "column": name}
+                   for name in ("NTYPCLIENTDOC", "SCLINUMDOCU")]
+        context = json.loads(_select_schema_context(columns, [], "Necesito CUITs de prueba"))
+        source = _chat_catalog(context)["tablas"]["QA.MASSIVE_POLICY"]
+        self.assertEqual(set(source), {"NTYPCLIENTDOC", "SCLINUMDOCU"})
+
+    def test_multi_answer_only_keeps_verified_statements_and_preserves_history(self):
+        schema = {"relevant_tables": [{"owner": "QA", "table": "POLICY", "columns": [{"name": "NPOLICY"}]}]}
+        valid = ["SELECT p.NPOLICY FROM QA.POLICY p", "SELECT COUNT(*) FROM QA.POLICY"]
+        proposed = valid + ["DELETE FROM QA.POLICY", "SELECT p.FAKE FROM QA.POLICY p",
+                            "SELECT 1 FROM DUAL; SELECT 2 FROM DUAL"]
+        answer = _validated_answer(json.dumps({"status": "ready", "reply": "Todas listas",
+                                               "queries": [{"sql": sql} for sql in proposed]}), schema)
+        self.assertEqual(answer["status"], "partial")
+        self.assertEqual([q["sql"] for q in answer["queries"]], valid)
+        self.assertNotIn("Todas listas", answer["content"])
+        history = _prompt_history([{"role": "assistant", **answer}])
+        for sql in valid:
+            self.assertIn(sql, history[0]["content"])
+        self.assertNotIn("DELETE", str(answer))
+
+    def test_unresolved_request_cannot_include_an_unchecked_query(self):
+        answer = _validated_answer(json.dumps({"status": "question", "reply": "¿Cuál es la regla?",
+                                               "queries": [{"sql": "SELECT * FROM FAKE"}]}), {})
+        self.assertFalse(answer["sql"])
+        self.assertFalse(answer["queries"])
 
     def test_only_accepts_one_read_only_select(self):
         self.assertEqual(_validate_select("SELECT p.NPOLICY FROM INSUDB.POLICY p;"), "SELECT p.NPOLICY FROM INSUDB.POLICY p")
@@ -173,6 +236,45 @@ class FakeDatabase:
 
 
 class SqlAssistantAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_bad_catalog_reference_retried_once_and_never_returned_unchecked(self):
+        schema = {"relevant_tables": [{"owner": "QA", "table": "POLICY", "columns": [{"name": "NPOLICY"}]}]}
+        def completion(sql):
+            content = json.dumps({"status": "ready", "queries": [{"title": "Pólizas", "sql": sql}]})
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+        bad = completion("SELECT fake FROM QA.POLICY")
+        good = completion("SELECT NPOLICY FROM QA.POLICY")
+        with patch("services.sql_assistant.chat_completion_async", side_effect=[bad, good]) as ai:
+            result = await _chat_answer([], schema)
+            self.assertEqual(ai.await_count, 2)
+            self.assertEqual(result["queries"][0]["sql"], "SELECT NPOLICY FROM QA.POLICY")
+        with patch("services.sql_assistant.chat_completion_async", return_value=bad) as ai:
+            with self.assertRaises(HTTPException) as raised:
+                await _chat_answer([], schema)
+            self.assertEqual(raised.exception.status_code, 502)
+            self.assertEqual(ai.await_count, 2)
+
+    async def test_partial_chat_delivers_multiple_queries_and_reuses_followup(self):
+        db = FakeDatabase({
+            THREADS: FakeCollection(), SCHEMA_META: FakeCollection(one={"catalog_version": "v1"}),
+            SCHEMA_COLUMNS: FakeCollection(rows=[{"owner": "QA", "table": "PREMIUM", "column": "NRECEIPT"}]),
+            SCHEMA_RELATIONS: FakeCollection(rows=[{"owner": "QA", "table": "PREMIUM", "column": "NBULLETINS",
+                                                  "ref_owner": "QA", "ref_table": "BULLETINS", "ref_column": "NBULLETINS"}]),
+            KNOWLEDGE: FakeCollection(),
+        })
+        payload = {"status": "partial", "reply": "Falta la regla de saldo.",
+                   "queries": [{"title": "Recibos", "sql": "SELECT NRECEIPT FROM QA.PREMIUM"},
+                               {"title": "Boletines", "sql": "SELECT NBULLETINS FROM QA.BULLETINS"}]}
+        response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))])
+        with patch("services.sql_assistant._db", return_value=db), patch("services.sql_assistant._schema_cache", None), \
+                patch("services.sql_assistant.chat_completion_async", return_value=response) as ai:
+            result = await send_message(MessageIn(message="Recibos, boletines y saldos"), {})
+            self.assertEqual(result["thread"]["messages"][-1]["queries"], payload["queries"])
+            await send_message(MessageIn(message="Solo cinco de cada uno"), {})
+            self.assertIn("QA.PREMIUM", ai.call_args.args[0][-1]["content"])
+            self.assertIn("QA.BULLETINS", ai.call_args.args[0][-1]["content"])
+            self.assertEqual(ai.await_count, 2)
+            self.assertEqual(db[KNOWLEDGE].updates, [])
+
     async def test_direct_data_queries_use_catalog_and_exclude_credentials(self):
         collections = {
             SCHEMA_META: FakeCollection(one={"_id": "current", "catalog_version": "v1"}),
