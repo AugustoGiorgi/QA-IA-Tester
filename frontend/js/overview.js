@@ -1,3 +1,5 @@
+import { authFetch } from './auth.js?v=20261217-1';
+
 const number = value => Number(value) || 0;
 const count = value => new Intl.NumberFormat('es-AR').format(value);
 const percent = (value, total) => total > 0 ? `${(value / total * 100).toFixed(1)}%` : '--';
@@ -14,7 +16,7 @@ export function summarize(records) {
 export async function renderOverview(host) {
   host.innerHTML = '<p role="status">Cargando Registro IA...</p>';
   try {
-    const response = await fetch('/api/quality-records');
+    const response = await authFetch('/api/quality-records');
     if (!response.ok) throw new Error('No se pudo cargar el Registro IA.');
     const { records = [] } = await response.json();
     if (!host.isConnected || document.getElementById('viewTitle')?.textContent !== 'Inicio') return;

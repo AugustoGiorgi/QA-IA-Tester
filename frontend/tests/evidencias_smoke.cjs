@@ -28,6 +28,9 @@ async function run() {
       const page = await context.newPage();
       const pageErrors = [];
       page.on('pageerror', error => pageErrors.push(error.message));
+      await page.route('**/api/qa-profile', route => route.fulfill({
+        json: { profile: { first_name: 'Eva', last_name: 'Pérez' } },
+      }));
       await page.route('**/api/evidence/**', async route => {
         const request = route.request();
         const url = new URL(request.url());

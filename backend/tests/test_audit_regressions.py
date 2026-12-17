@@ -9,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi import HTTPException
-from fastapi.testclient import TestClient
+from profile_fixture import profile_client
 from openpyxl import Workbook
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -34,7 +34,7 @@ class ContextIsolationTests(unittest.TestCase):
         original_overrides = app.dependency_overrides.copy()
         app.dependency_overrides[get_db] = lambda: db
         try:
-            with tempfile.TemporaryDirectory() as folder, patch('main.DATA_DIR', Path(folder)), TestClient(app) as client:
+            with tempfile.TemporaryDirectory() as folder, patch('main.DATA_DIR', Path(folder)), profile_client(app) as client:
                 response = client.post('/api/feedback', files={'file': ('ajustes.xlsx', b'fixture')},
                                        data={'source_doc_name': 'Reserva.docx', 'notes': 'Mostrar identificador'})
             self.assertEqual(response.status_code, 200, response.text)

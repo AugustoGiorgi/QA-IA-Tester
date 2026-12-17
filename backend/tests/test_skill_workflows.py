@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bson import ObjectId
 from docx import Document
-from fastapi.testclient import TestClient
+from profile_fixture import profile_client
 from openpyxl import load_workbook
 from PIL import Image
 import httpx
@@ -46,8 +46,7 @@ class SkillWorkflowTests(unittest.TestCase):
             ai.async_client.chat.completions, "create", new_callable=AsyncMock,
             side_effect=AssertionError("Unexpected model call"),
         ))
-        self.client = TestClient(app)
-        self.addCleanup(self.client.close)
+        self.client = stack.enter_context(profile_client(app))
 
     def model_reply(self, mock, skill, expected_context, content):
         def reply(**options):

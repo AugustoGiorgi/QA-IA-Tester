@@ -1,4 +1,5 @@
-// Shared context for existing QA modules. No account or session is persisted.
+import { profileReady, profileRequired } from './profile.js?v=20261217-1';
+// Declarations never change access to the shared workspace.
 const shared = Object.freeze({ username: 'shared', role: 'qa', full_name: 'Equipo QA', shared: true });
 export const ROLE_LABELS = { qa: 'QA' };
 export function getToken() { return ''; }
@@ -48,14 +49,21 @@ function showRequestControl(controller) {
   return box;
 }
 
+async function sharedFetch(url, options) {
+  const response = await fetch(url, options);
+  if (response.status === 428) profileRequired();
+  return response;
+}
+
 export async function requestWithCancellation(url, options = {}) {
-  if (!isCancelable(url, options)) return fetch(url, options);
+  await profileReady;
+  if (!isCancelable(url, options)) return sharedFetch(url, options);
   activeCancelableRequest?.abort();
   const controller = new AbortController();
   activeCancelableRequest = controller;
   const control = showRequestControl(controller);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    return await sharedFetch(url, { ...options, signal: controller.signal });
   } catch (error) {
     if (controller.signal.aborted) {
       const cancelled = new Error('Se canceló la espera en esta pantalla. El servidor podría seguir procesando.');

@@ -1,11 +1,12 @@
 import { API_BASE, postFile } from "./api.js";
+import { authFetch } from './auth.js?v=20261217-1';
 
 const form = document.getElementById("form");
 const list = document.getElementById("list");
 
 async function loadList() {
   try {
-    const res = await fetch(`${API_BASE}/api/feedback`);
+    const res = await authFetch(`${API_BASE}/api/feedback`);
     if (!res.ok) {
       list.innerHTML = "<p>Error al cargar histórico.</p>";
       return;

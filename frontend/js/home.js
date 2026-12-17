@@ -1,5 +1,8 @@
-import { authFetch, authHeaders, getUser } from './auth.js';
-import { renderOverview } from './overview.js';
+import { authFetch, authHeaders, getUser } from './auth.js?v=20261217-1';
+import { declaredName, profileReady } from './profile.js?v=20261217-1';
+import { renderOverview } from './overview.js?v=20261217-1';
+
+await profileReady;
 
 const sideNav = document.getElementById('sideNav');
 const appView = document.getElementById('appView');
@@ -209,7 +212,7 @@ function openQualityModal(record = null) {
     <form id="qualityForm" class="quality-form">
       <label>ID REQ<input id="qualityIdReq" type="text" value="${escapeHtml(record?.id_req || '')}" required /></label>
       <label>Nombre Requerimiento<input id="qualityName" type="text" value="${escapeHtml(record?.requirement_name || '')}" required /></label>
-      <label>Responsable QA<input id="qualityQa" type="text" maxlength="120" placeholder="Nombre y apellido" value="${escapeHtml(record?.qa_responsible_display || record?.qa_responsible || '')}" required /></label>
+      <label>Responsable QA<input id="qualityQa" ${record ? '' : 'data-new-record'} type="text" maxlength="120" placeholder="Nombre y apellido" value="${escapeHtml(record?.qa_responsible_display || record?.qa_responsible || (record ? '' : declaredName()))}" required /></label>
       <div class="form-grid two">
         <label>Tiempo de Diseno (minutos)<input id="qualityDesignMinutes" type="number" min="0" step="1" value="${isEdit ? designMinutes : ''}" required /></label>
         <label>Segundos<input id="qualityDesignSeconds" type="number" min="0" max="59" step="1" value="${isEdit ? remainingSeconds : 0}" required /></label>

@@ -27,8 +27,17 @@ async function run() {
       let explainDelay = 180;
       let postman = 0;
       let karate = 0;
+      let profile = null;
       await page.route('**/api/**', async route => {
         const endpoint = new URL(route.request().url()).pathname;
+        if (endpoint === '/api/qa-profile') {
+          if (route.request().method() === 'POST') {
+            profile = route.request().postDataJSON();
+            assert.deepEqual(Object.keys(profile).sort(), ['first_name', 'last_name']);
+          }
+          return route.fulfill({ json: { profile } });
+        }
+        if (!profile) return route.fulfill({ status: 428, json: { detail: 'Falta el nombre.' } });
         if (endpoint === '/api/explain') {
           await new Promise(resolve => setTimeout(resolve, explainDelay));
           return route.fulfill(failExplain
@@ -72,14 +81,43 @@ async function run() {
       });
 
       await page.goto(base + '/app/index.html');
+      const declaration = page.getByRole('dialog');
+      const badge = page.locator('.qa-identity');
+      await expect(declaration).toBeVisible();
+      await expect(declaration.locator('input')).toHaveCount(2);
+      await page.keyboard.press('Escape');
+      await expect(declaration).toBeVisible();
+      await page.screenshot({ path: path.join(os.tmpdir(), 'qa-profile-' + viewport.width + '.png') });
+      async function declare(first, last) {
+        await declaration.getByLabel('Nombre').fill(first);
+        await declaration.getByLabel('Apellido').fill(last);
+        await declaration.getByText('Continuar').click();
+        await expect(badge.locator('strong')).toHaveText(first + ' ' + last);
+      }
+      await declare('Ana', 'García');
+      await page.reload();
+      await expect(badge).toContainText('Ana García');
+      await badge.click();
+      await declaration.getByText('Cancelar').click();
+      await expect(badge).toContainText('Ana García');
+      await badge.click();
+      await declare('Juan José', 'Pérez');
+      await page.screenshot({ path: path.join(os.tmpdir(), 'qa-heading-' + viewport.width + '.png') });
+      await expect(page.locator('body')).toHaveJSProperty('scrollWidth', viewport.width);
       await expect(page.locator('#viewTitle')).toHaveText('Inicio');
       for (const id of ['registro-ia', 'entendimiento', 'casos', 'playwright', 'postman', 'karate', 'evidencias', 'sql-query']) {
         if (viewport.width < 700) await page.locator('#mobileMenu').click();
         await page.locator('[data-view="' + id + '"]').click();
         if (id !== 'registro-ia') await expect(page.locator('#appView iframe')).toHaveCount(1);
+        else {
+          await page.locator('#btnNewQualityRow').click();
+          await expect(page.locator('#qualityQa')).toHaveValue('Juan José Pérez');
+          await page.locator('#modalClose').click();
+        }
       }
 
       await page.goto(base + '/app/entendimiento.html');
+      await expect(badge).toContainText('Juan José Pérez');
       await page.locator('#file').setInputFiles(source('A.docx'));
       await page.getByRole('button', { name: 'Procesar', exact: true }).click();
       await expect(page.locator('#out')).toHaveText('Procesando...');

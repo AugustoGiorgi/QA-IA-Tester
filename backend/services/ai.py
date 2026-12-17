@@ -5,6 +5,7 @@ from typing import Any, List, Dict, Optional
 from dotenv import load_dotenv
 from openai import AsyncOpenAI, OpenAI
 from services.skills import skill_messages
+from services.qa_audit import record_model_call
 
 load_dotenv()
 
@@ -22,6 +23,7 @@ class AIResponseError(ValueError):
 
 def _record_usage(response: Any, operation: str) -> None:
     usage = getattr(response, "usage", None)
+    record_model_call(operation, getattr(response, "model", None) or MODEL, usage)
     if usage is not None:
         details = getattr(usage, "prompt_tokens_details", None)
         logger.info(
@@ -55,8 +57,11 @@ def chat_completion(messages: List[Dict[str, Any]], max_tokens: int = MAX_COMPLE
         options.update(max_tokens=max_tokens, temperature=temperature, top_p=1)
     if response_format is not None:
         options["response_format"] = response_format
-    response = client.chat.completions.create(**options)
-    _record_usage(response, operation)
+    response = None
+    try:
+        response = client.chat.completions.create(**options)
+    finally:
+        _record_usage(response, operation)
     if not response.choices:
         raise AIResponseError("La IA no devolvio un resultado. Intenta nuevamente.")
     choice = response.choices[0]
@@ -100,8 +105,11 @@ async def chat_completion_async(
         options.update(max_tokens=max_tokens, temperature=temperature, top_p=1)
     if response_format is not None:
         options["response_format"] = response_format
-    response = await async_client.chat.completions.create(**options)
-    _record_usage(response, operation)
+    response = None
+    try:
+        response = await async_client.chat.completions.create(**options)
+    finally:
+        _record_usage(response, operation)
     if not response.choices:
         raise AIResponseError("La IA no devolvio un resultado. Intenta nuevamente.")
     choice = response.choices[0]

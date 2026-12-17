@@ -34,6 +34,8 @@ from services.files import safe_filename, safe_stem, save_upload
 from services.auth import require_roles
 from services.activity import record_activity
 from services.quality_records import router as quality_records_router
+from services.qa_profiles import router as qa_profiles_router
+from services.qa_audit import ProfileAuditMiddleware
 
 # Evaluador determinístico + reporter
 from services.quality_template import evaluate_docx_against_template
@@ -94,7 +96,8 @@ try:
 except Exception:
     pass
 
-# Auth
+app.include_router(qa_profiles_router)
+app.add_middleware(ProfileAuditMiddleware)
 app.include_router(quality_records_router)
 
 # Router de Chat contextual (repreguntas sobre el DF)
