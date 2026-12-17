@@ -43,7 +43,7 @@ def generate_functional_json(context: Dict[str, Any], feedback_snippets: Optiona
     ctx = "\n".join(ctx_lines)
 
     messages = build_messages("documento-funcional", f"Contexto de negocio/alcance:\n{ctx}", feedback_snippets)
-    resp = complete(messages, temperature=0.1, operation="documento-funcional", response_format={"type": "json_object"})
+    resp = complete(messages, operation="documento-funcional", response_format={"type": "json_object"})
     data = _safe_json_loads(resp)
     return data
 

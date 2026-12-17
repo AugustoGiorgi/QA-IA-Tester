@@ -1,5 +1,8 @@
 ---
 name: evidencias
+metadata:
+  reasoning_effort: "none"
+  temperature: "0.0"
 description: Describe y clasifica capturas de evidencia QA con titulos y leyendas fieles a lo visible; no decide por si sola si una prueba paso o fallo.
 ---
 

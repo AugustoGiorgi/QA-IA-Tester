@@ -30,6 +30,20 @@ Configurar en Render:
 - `SMTP_FROM`
 - `SMTP_TLS`
 
+## Perfiles de IA
+
+Con GPT-5.4 cada operación toma sus parámetros de la sección `metadata` de su
+`SKILL.md`. La temperatura solo se envía si el esfuerzo es `none`. Las llamadas
+sin skill y las de otros modelos GPT-5 conservan `OPENAI_REASONING_EFFORT` como
+valor general. No hace falta cambiar las variables de entorno del servicio.
+
+El chat SQL eleva el esfuerzo para varias tablas candidatas o al corregir una
+consulta inválida. SQL para automatizaciones lo eleva si el lote requiere una
+regla funcional. No se agregan llamadas para decidir el perfil ni se modifican
+los límites de tokens. Un cambio en los perfiles requiere reiniciar el servicio
+y se refleja en `skills_revision` de `/api/health`. El registro `ai_usage` permite
+comparar esfuerzo y consumo sin incluir los documentos o las respuestas.
+
 ## Seguridad de archivos
 
 Las cargas de archivos de la API se revisan en el servidor antes de procesar el lote.

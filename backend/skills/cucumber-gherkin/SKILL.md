@@ -1,5 +1,8 @@
 ---
 name: cucumber-gherkin
+metadata:
+  reasoning_effort: "medium"
+  temperature: "0.1"
 description: Disena o revisa escenarios BDD en Gherkin trazables a reglas y criterios, independientes del framework de automatizacion.
 ---
 

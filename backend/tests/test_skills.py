@@ -7,10 +7,40 @@ from unittest.mock import patch
 import yaml
 
 from services.ai import build_messages
-from services.skills import APP_CONTRACT_SKILLS, CONTRACTS_DIR, SKILLS_DIR, SKILL_NAMES, load_skill, skill_revision
+from services.skills import APP_CONTRACT_SKILLS, CONTRACTS_DIR, SKILLS_DIR, SKILL_NAMES, load_skill, skill_profile, skill_revision
 
 
 class SkillLoadingTests(unittest.TestCase):
+    def test_metadata_is_portable_and_never_part_of_the_prompt(self):
+        for name in SKILL_NAMES:
+            with self.subTest(skill=name):
+                profile = skill_profile(name)
+                self.assertIn(profile.reasoning_effort, ("none", "low", "medium"))
+                self.assertTrue(0 <= profile.temperature <= 2)
+                self.assertNotIn("reasoning_effort:", load_skill(name))
+                self.assertNotIn("temperature:", load_skill(name))
+
+    def test_invalid_profile_is_rejected_before_model_call(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for i, (effort, temp) in enumerate([("unknown", 0), ("low", -1), ("medium", "nan"), ("none", 2.1)]):
+                directory = Path(folder) / str(i)
+                target = directory / "entendimiento" / "SKILL.md"
+                target.parent.mkdir(parents=True)
+                target.write_text(f"---\nmetadata:\n  reasoning_effort: {effort}\n  temperature: {temp}\n---\nTest", encoding="utf-8")
+                with patch("services.skills.SKILLS_DIR", directory), self.assertRaises(ValueError):
+                    skill_profile("entendimiento")
+
+    def test_revision_includes_parameters_even_when_prompt_is_identical(self):
+        from dataclasses import replace
+        skill_revision.cache_clear()
+        try:
+            original = skill_revision()
+            with patch("services.skills.skill_profile", side_effect=lambda n: replace(skill_profile(n), temperature=0.55)):
+                skill_revision.cache_clear()
+                self.assertNotEqual(skill_revision(), original)
+        finally:
+            skill_revision.cache_clear()
+
     def test_revision_changes_when_an_effective_prompt_changes(self):
         skill_revision.cache_clear()
         try:

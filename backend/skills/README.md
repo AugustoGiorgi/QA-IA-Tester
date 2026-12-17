@@ -43,3 +43,22 @@ no se mide por longitud: cada skill incluye lo necesario para su alcance, maneja
 faltantes y declara como verificar su entrega sin afirmar comprobaciones ausentes.
 Todas explicitan una Salida esperada y una Verificacion final. El formato por
 defecto es propio del proceso; si se indica un contrato, ese formato prevalece.
+
+## Parametros de generacion
+
+El encabezado de cada `SKILL.md` contiene recomendaciones portables en `metadata`.
+No forman parte del texto que se envia al modelo. Si tu herramienta no interpreta
+estos campos, la skill sigue funcionando con las instrucciones del cuerpo.
+
+- `reasoning_effort`: esfuerzo base. `none` para extraer evidencia o responder
+  desde una fuente, `low` para sintesis y planes acotados, `medium` para combinar
+  reglas y disenar pruebas. Evita elevar el esfuerzo sin comprobar la cobertura.
+- `complex_reasoning_effort`: alternativa opcional cuando el pedido exige cruzar
+  tablas, resolver una validacion fallida o aplicar condiciones de negocio.
+- `temperature`: valor recomendado solo si el modelo y el esfuerzo lo admiten.
+  En GPT-5.4 se envia exclusivamente con `reasoning_effort: "none"`. No desactives
+  el razonamiento de una tarea compleja solo para aplicar la temperatura.
+
+Para evaluar un cambio, compara las mismas entradas con criterios verificables
+(excepciones, filtros, trazabilidad y formato). Mide entrada y salida; los tokens
+de razonamiento ya estan incluidos en la salida, no los sumes dos veces.

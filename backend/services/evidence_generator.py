@@ -925,7 +925,7 @@ async def suggest_image_details(session_id: str, image_id: str, user: Dict[str, 
                 {"type": "text", "text": "Describi esta captura."},
                 {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{encoded}"}},
             ]},
-        ], max_tokens=500, temperature=0, response_format={"type": "json_object"}, operation="evidencias")
+        ], max_tokens=500, response_format={"type": "json_object"}, operation="evidencias")
         content = result.choices[0].message.content or "{}"
         suggestion = json.loads(content)
         if not isinstance(suggestion, dict) or not all(isinstance(suggestion.get(key), str) for key in ("category", "title", "caption")):

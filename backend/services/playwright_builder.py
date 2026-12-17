@@ -350,7 +350,6 @@ def _generate(project_name: str, initial_url: str, comments: str, files: List[Tu
             {"role": "system", "content": load_skill("playwright")},
             {"role": "user", "content": user_content},
         ],
-        temperature=0.1,
         max_tokens=12000,
         response_format={"type": "json_object"},
         operation="playwright",

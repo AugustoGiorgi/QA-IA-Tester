@@ -120,7 +120,7 @@ async def chat_ask(payload: Dict[str, Any]) -> Dict[str, Any]:
     messages = [system, document, *initial_reply, *_prompt_history(d), {"role": "user", "content": question}]
 
     try:
-        answer = await run_in_threadpool(complete, messages, temperature=0.1, operation="chat-documental")
+        answer = await run_in_threadpool(complete, messages, operation="chat-documental")
     except (AIResponseError, OpenAIError, HTTPException):
         raise
     except Exception as exc:

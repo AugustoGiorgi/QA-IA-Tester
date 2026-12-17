@@ -1,5 +1,8 @@
 ---
 name: chat-calidad
+metadata:
+  reasoning_effort: "low"
+  temperature: "0.1"
 description: Analiza y explica hallazgos de calidad de especificaciones y propone correcciones verificables; no reemplaza un informe ausente por una auditoria inventada.
 ---
 

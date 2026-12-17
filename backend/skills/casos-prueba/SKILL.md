@@ -1,5 +1,8 @@
 ---
 name: casos-prueba
+metadata:
+  reasoning_effort: "medium"
+  temperature: "0.1"
 description: Disena o revisa casos de prueba manuales trazables a requisitos, historias y documentos; no genera codigo de automatizacion.
 ---
 

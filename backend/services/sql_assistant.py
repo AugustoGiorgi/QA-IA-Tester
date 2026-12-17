@@ -420,6 +420,7 @@ async def _draft_data_queries(db: Any, missing: Sequence[Dict[str, Any]]) -> Lis
                     [{"role": "system", "content": load_skill("sql-datos")},
                      {"role": "user", "content": json.dumps(request, ensure_ascii=False, separators=(",", ":"))}],
                     max_tokens=5000, response_format={"type": "json_object"}, operation="sql-datos",
+                    complex_request=any(requires_rule for _, _, _, requires_rule in batch),
                 )
                 payload = json.loads(response.choices[0].message.content or "{}")
                 plans = {int(entry["id"]): entry for entry in payload.get("queries", [])
@@ -589,7 +590,8 @@ def _validated_answer(raw, schema):
 async def _chat_answer(prompt, schema, max_tokens=5000):
     for attempt in range(2):
         response = await chat_completion_async(
-            prompt, max_tokens=max_tokens, temperature=0.1, response_format={"type": "json_object"}, operation="sql-chat")
+            prompt, max_tokens=max_tokens, response_format={"type": "json_object"}, operation="sql-chat",
+            complex_request=attempt > 0 or len(schema["relevant_tables"]) > 1)
         raw = response.choices[0].message.content
         try:
             return _validated_answer(raw, schema)

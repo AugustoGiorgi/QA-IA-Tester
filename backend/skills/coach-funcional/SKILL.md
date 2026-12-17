@@ -1,5 +1,8 @@
 ---
 name: coach-funcional
+metadata:
+  reasoning_effort: "low"
+  temperature: "0.2"
 description: Acompana la aclaracion y redaccion iterativa de secciones funcionales con preguntas priorizadas y propuestas trazables.
 ---
 

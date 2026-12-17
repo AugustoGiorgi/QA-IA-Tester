@@ -1,5 +1,8 @@
 ---
 name: chat-proyectos
+metadata:
+  reasoning_effort: "low"
+  temperature: "0.0"
 description: Responde preguntas y calcula metricas verificables de proyectos y tareas a partir de registros suministrados; no modifica ni consulta sistemas por defecto.
 ---
 

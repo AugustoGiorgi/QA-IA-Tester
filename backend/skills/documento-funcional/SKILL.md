@@ -1,5 +1,8 @@
 ---
 name: documento-funcional
+metadata:
+  reasoning_effort: "medium"
+  temperature: "0.15"
 description: Redacta o completa documentos funcionales verificables a partir de necesidades, notas y decisiones de negocio, sin inventar requisitos.
 ---
 

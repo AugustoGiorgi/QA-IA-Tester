@@ -1,5 +1,8 @@
 ---
 name: entendimiento
+metadata:
+  reasoning_effort: "low"
+  temperature: "0.1"
 description: Explica documentos funcionales conservando reglas, condiciones y excepciones para que distintos lectores comprendan el cambio sin perder precision.
 ---
 

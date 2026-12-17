@@ -1,5 +1,9 @@
 ---
 name: sql-chat
+metadata:
+  reasoning_effort: "low"
+  complex_reasoning_effort: "medium"
+  temperature: "0.0"
 description: Redacta consultas SQL de solo lectura para revision manual mediante aclaraciones sobre esquema y reglas de negocio; no se conecta ni ejecuta.
 ---
 

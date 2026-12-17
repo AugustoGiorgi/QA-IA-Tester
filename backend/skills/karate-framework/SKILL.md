@@ -1,5 +1,8 @@
 ---
 name: karate-framework
+metadata:
+  reasoning_effort: "medium"
+  temperature: "0.1"
 description: Escribe o revisa pruebas de APIs con Karate a partir de contratos, ejemplos y casos, respetando la version y convenciones disponibles.
 ---
 

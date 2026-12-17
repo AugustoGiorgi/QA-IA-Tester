@@ -1,5 +1,9 @@
 ---
 name: sql-datos
+metadata:
+  reasoning_effort: "low"
+  complex_reasoning_effort: "medium"
+  temperature: "0.0"
 description: Prepara consultas de lectura o planes estructurados para obtener datos de prueba faltantes segun variables, catalogo y reglas aportados.
 ---
 

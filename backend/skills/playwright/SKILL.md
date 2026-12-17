@@ -1,5 +1,8 @@
 ---
 name: playwright
+metadata:
+  reasoning_effort: "medium"
+  temperature: "0.1"
 description: Prepara o revisa automatizaciones Playwright trazables a casos UI, documentos, grabaciones y evidencia tecnica, marcando lo que falta para ejecutarlas.
 ---
 

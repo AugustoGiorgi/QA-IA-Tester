@@ -247,6 +247,8 @@ class SqlAssistantAsyncTests(unittest.IsolatedAsyncioTestCase):
             result = await _chat_answer([], schema)
             self.assertEqual(ai.await_count, 2)
             self.assertEqual(result["queries"][0]["sql"], "SELECT NPOLICY FROM QA.POLICY")
+            self.assertFalse(ai.await_args_list[0].kwargs["complex_request"])
+            self.assertTrue(ai.await_args_list[1].kwargs["complex_request"])
         with patch("services.sql_assistant.chat_completion_async", return_value=bad) as ai:
             with self.assertRaises(HTTPException) as raised:
                 await _chat_answer([], schema)
@@ -269,6 +271,7 @@ class SqlAssistantAsyncTests(unittest.IsolatedAsyncioTestCase):
                 patch("services.sql_assistant.chat_completion_async", return_value=response) as ai:
             result = await send_message(MessageIn(message="Recibos, boletines y saldos"), {})
             self.assertEqual(result["thread"]["messages"][-1]["queries"], payload["queries"])
+            self.assertTrue(ai.call_args.kwargs["complex_request"])
             await send_message(MessageIn(message="Solo cinco de cada uno"), {})
             self.assertIn("QA.PREMIUM", ai.call_args.args[0][-1]["content"])
             self.assertIn("QA.BULLETINS", ai.call_args.args[0][-1]["content"])

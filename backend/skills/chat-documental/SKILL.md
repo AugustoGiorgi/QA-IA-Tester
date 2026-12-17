@@ -1,5 +1,8 @@
 ---
 name: chat-documental
+metadata:
+  reasoning_effort: "none"
+  temperature: "0.1"
 description: Responde preguntas y repreguntas sobre especificaciones usando evidencia de los documentos aportados, sin completar vacios con conocimiento supuesto.
 ---
 
