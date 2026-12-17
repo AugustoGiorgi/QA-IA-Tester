@@ -322,6 +322,13 @@ def _compose_template_row(src: Dict[str, Any], idx: int) -> Dict[str, Any]:
     }
 
 # --------------- Escritura en el template ----------------
+def _put_value(cell, value):
+    # Only generated values are text, not formulas already present in the template.
+    cell.value = value
+    if cell.data_type == "f":
+        cell.data_type = "s"
+
+
 def _write_with_template(rows: List[Dict[str, Any]], template_path: Path) -> bytes:
     wb = load_workbook(str(template_path))
     loc = _pick_sheet_and_headers(wb)
@@ -365,17 +372,17 @@ def _write_with_template(rows: List[Dict[str, Any]], template_path: Path) -> byt
                 rr, cc = _top_left_of_merge(ws, r, col)
                 val = _strip_header_echo(value) if isinstance(value, str) else value
                 if EXCEL_FUNC_FORCE:
-                    ws.cell(rr, cc).value = val or EXCEL_FUNC_DEFAULT or "—"
+                    _put_value(ws.cell(rr, cc), val or EXCEL_FUNC_DEFAULT or "—")
                 else:
                     existing = ws.cell(rr, cc).value
                     if not existing or (isinstance(existing, str) and PLACEHOLDER_HASH_RE.search(existing)):
-                        ws.cell(rr, cc).value = val
+                        _put_value(ws.cell(rr, cc), val)
                 continue
 
             # Resto normal
             rr, cc = _top_left_of_merge(ws, r, col)
             clean = _strip_header_echo(value) if isinstance(value, str) else value
-            ws.cell(rr, cc).value = clean
+            _put_value(ws.cell(rr, cc), clean)
 
         # Si el header 'Funcionalidad' no existe, escribir en la col fallback
         if func_col and (func_norm not in loc.col_by_header):
@@ -383,7 +390,7 @@ def _write_with_template(rows: List[Dict[str, Any]], template_path: Path) -> byt
             rr, cc = _top_left_of_merge(ws, r, func_col)
             existing = ws.cell(rr, cc).value
             if EXCEL_FUNC_FORCE or not existing or (isinstance(existing, str) and PLACEHOLDER_HASH_RE.search(existing)):
-                ws.cell(rr, cc).value = _strip_header_echo(v)
+                _put_value(ws.cell(rr, cc), _strip_header_echo(v))
 
         # Wrap + alineación arriba para columnas largas
         for key in (_norm("Resultado Esperado"), _norm("Observaciones")):
@@ -417,6 +424,10 @@ def _write_simple(rows: List[Dict[str, Any]]) -> bytes:
     bio = io.BytesIO()
     with pd.ExcelWriter(bio, engine="openpyxl") as writer:
         df.to_excel(writer, index=False, sheet_name="Casos generados")
+        for row in writer.sheets["Casos generados"].iter_rows(min_row=2):
+            for cell in row:
+                if cell.data_type == "f":
+                    cell.data_type = "s"
     bio.seek(0)
     return bio.getvalue()
 

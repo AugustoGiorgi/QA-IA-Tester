@@ -261,6 +261,9 @@ async def export_records(user: Dict[str, Any] = Depends(current_user)):
 
     percent_cols = [7, 9, 11]
     for row in ws.iter_rows(min_row=2):
+        for cell in row:
+            if cell.data_type == "f":
+                cell.data_type = "s"
         row[3].number_format = '[m]" min "ss" seg"'
         for col in percent_cols:
             row[col - 1].number_format = '0.00"%"'

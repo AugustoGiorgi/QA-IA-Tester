@@ -35,7 +35,9 @@ class ContextIsolationTests(unittest.TestCase):
         app.dependency_overrides[get_db] = lambda: db
         try:
             with tempfile.TemporaryDirectory() as folder, patch('main.DATA_DIR', Path(folder)), profile_client(app) as client:
-                response = client.post('/api/feedback', files={'file': ('ajustes.xlsx', b'fixture')},
+                sheet = BytesIO()
+                Workbook().save(sheet)
+                response = client.post('/api/feedback', files={'file': ('ajustes.xlsx', sheet.getvalue())},
                                        data={'source_doc_name': 'Reserva.docx', 'notes': 'Mostrar identificador'})
             self.assertEqual(response.status_code, 200, response.text)
             saved = db.query(Feedback).one()

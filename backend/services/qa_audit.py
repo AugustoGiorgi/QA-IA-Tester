@@ -121,6 +121,10 @@ class ProfileAuditMiddleware:
                 "http_status": status, "duration_ms": round((time.monotonic() - started) * 1000),
                 **usage_summary(calls),
             }
+            rejections = scope.get("state", {}).get("upload_rejections")
+            if rejections:
+                event["upload_rejections"] = rejections
+                event["status"] = "blocked" if any(r["status"] == 422 for r in rejections) else "rejected"
             try:
                 await asyncio.wait_for(_db()[AUDIT].insert_one(event), timeout=5)
                 if budget.held:

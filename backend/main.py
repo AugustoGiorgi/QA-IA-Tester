@@ -36,6 +36,7 @@ from services.activity import record_activity
 from services.quality_records import router as quality_records_router
 from services.qa_profiles import router as qa_profiles_router
 from services.qa_audit import ProfileAuditMiddleware
+from services.upload_security import screen_uploads
 
 # Evaluador determinístico + reporter
 from services.quality_template import evaluate_docx_against_template
@@ -65,7 +66,7 @@ logger.setLevel(logging.INFO)
 logger.propagate = False
 
 # --- App FASTAPI ---
-app = FastAPI(title="QA Doc Analyzer API")
+app = FastAPI(title="QA Doc Analyzer API", dependencies=[Depends(screen_uploads)])
 
 
 @app.exception_handler(AIResponseError)

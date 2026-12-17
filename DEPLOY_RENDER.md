@@ -30,6 +30,29 @@ Configurar en Render:
 - `SMTP_FROM`
 - `SMTP_TLS`
 
+## Seguridad de archivos
+
+Las cargas de archivos de la API se revisan en el servidor antes de procesar el lote.
+Si falla un archivo, se interrumpe el envío entero. La respuesta indica el motivo y, en
+envíos múltiples, la posición del archivo. No se ejecutan macros ni se siguen enlaces.
+
+- **Bloqueo de seguridad**: se detectó un riesgo concreto, por ejemplo un ejecutable,
+  macros de Office, un control ActiveX, una acción de lanzamiento en PDF o una
+  orden DDE. No significa necesariamente que el archivo esté infectado.
+- **Carga rechazada**: formato incompatible, contenido ilegible o protegido, límites
+  de tamaño o imposibilidad de completar la revisión. No se marca como amenaza.
+
+El registro de auditoría conserva la operación, el perfil declarado, la fecha, el
+estado y los motivos por posición y extensión. No guarda nombres ni contenidos de
+los archivos rechazados. El análisis estático no garantiza detectar todo el malware.
+
+Opcional: para sumar un antivirus local, configurar `QA_CLAMD_SOCKET` con la ruta
+del socket Unix de un servicio clamd ya instalado, actualizado y accesible desde
+el proceso de la API. Ajustar los límites del motor a las cargas admitidas (incluidos
+videos de hasta 120 MB). No configurar la variable en un servicio sin clamd: si
+está definida y el motor no responde, la API devuelve 503 y no procesa el archivo.
+No se envían muestras a servicios externos de análisis.
+
 ## Notas
 
 - Render ya incluye `ffmpeg` en el runtime nativo, por eso el modo video de Playwright puede extraer frames sin Docker.

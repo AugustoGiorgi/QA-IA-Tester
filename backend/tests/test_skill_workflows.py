@@ -183,7 +183,7 @@ class SkillWorkflowTests(unittest.TestCase):
                        "action_type": "click", "target": "guardar", "selector": ""}],
         }], "manual_checks": [], "test_data": {}}
         for filename, data, context in (
-            ("regla.txt", SOURCE.encode(), SOURCE), ("flujo.mp4", b"fixture", "data:image/jpeg;base64,"),
+            ("regla.txt", SOURCE.encode(), SOURCE), ("flujo.mp4", b"\x00\x00\x00\x14ftypisom\x00\x00\x00\x00isom", "data:image/jpeg;base64,"),
         ):
             with self.subTest(filename=filename), patch("services.playwright_builder._video_frames", return_value=[b"fake frame"]):
                 self.model_reply(self.sync_ai, "playwright", context, json.dumps(output))

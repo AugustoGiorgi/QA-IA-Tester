@@ -175,15 +175,19 @@ def _video_frames(raw: bytes, filename: str) -> List[bytes]:
         source = Path(temp) / safe_filename(filename)
         source.write_bytes(raw)
         output_pattern = str(Path(temp) / "frame_%02d.jpg")
-        probe = subprocess.run([binary, "-i", str(source)], capture_output=True, text=True, timeout=20)
+        demuxer = "matroska" if source.suffix.lower() in (".mkv", ".webm") else "mov"
+        inputs = ["-nostdin", "-protocol_whitelist", "file", "-f", demuxer, "-i", str(source)]
+        probe = subprocess.run([binary, *inputs], capture_output=True, text=True, timeout=20)
         duration_match = re.search(r"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)", probe.stderr or "")
         duration = 60.0
         if duration_match:
             hours, minutes, seconds = duration_match.groups()
             duration = max(int(hours) * 3600 + int(minutes) * 60 + float(seconds), 1.0)
         interval = max(duration / 12, 1.0)
+        # Browser recordings can end before the first sampling interval and lack duration metadata.
+        video_filter = f"fps=1/{interval:.3f}:eof_action=pass,scale=1100:-2"
         result = subprocess.run(
-            [binary, "-y", "-hide_banner", "-loglevel", "error", "-i", str(source), "-vf", f"fps=1/{interval:.3f},scale=1100:-2", "-frames:v", "12", output_pattern],
+            [binary, "-y", "-hide_banner", "-loglevel", "error", *inputs, "-vf", video_filter, "-frames:v", "12", output_pattern],
             capture_output=True,
             text=True,
             timeout=150,
