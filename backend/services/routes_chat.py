@@ -121,7 +121,7 @@ async def chat_ask(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     try:
         answer = await run_in_threadpool(complete, messages, temperature=0.1, operation="chat-documental")
-    except (AIResponseError, OpenAIError):
+    except (AIResponseError, OpenAIError, HTTPException):
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail="No se pudo consultar el modelo. Intenta nuevamente.") from exc

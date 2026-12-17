@@ -351,6 +351,8 @@ async def _draft_data_queries(db: Any, missing: Sequence[Dict[str, Any]]) -> Lis
                 payload = json.loads(response.choices[0].message.content or "{}")
                 plans = {int(entry["id"]): entry for entry in payload.get("queries", [])
                          if isinstance(entry, dict) and str(entry.get("id", "")).isdigit()}
+            except HTTPException as exc:
+                return {item["key"]: unavailable(item, str(exc.detail)) for item, _, _, _ in batch}
             except Exception:
                 logger.exception("No se pudieron generar consultas SQL para datos de automatización")
                 return {item["key"]: unavailable(item, "No se pudo preparar la consulta ahora; los datos siguen pendientes.")

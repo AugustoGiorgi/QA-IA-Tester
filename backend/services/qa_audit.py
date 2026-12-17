@@ -13,6 +13,7 @@ from pymongo.errors import PyMongoError
 
 from services.auth import _db
 from services.qa_profiles import browser_profile
+from services.token_budget import TokenBudget, current_budget
 
 
 AUDIT = "QAAuditLogs"
@@ -79,6 +80,8 @@ class ProfileAuditMiddleware:
         created_at = datetime.now(timezone.utc)
         calls = []
         token = _calls.set(calls)
+        budget = TokenBudget(profile["_id"], created_at)
+        previous_budget = current_budget.set(budget)
         status = 500
         disconnected = False
         completed = False
@@ -108,6 +111,7 @@ class ProfileAuditMiddleware:
             raise
         finally:
             _calls.reset(token)
+            current_budget.reset(previous_budget)
             module, action = _activity(scope)
             cancelled = disconnected or status == 499
             event = {
@@ -119,6 +123,8 @@ class ProfileAuditMiddleware:
             }
             try:
                 await asyncio.wait_for(_db()[AUDIT].insert_one(event), timeout=5)
+                if budget.held:
+                    await asyncio.wait_for(budget.release(_db()), timeout=5)
             except (PyMongoError, HTTPException, asyncio.TimeoutError) as exc:
                 # A logging failure cannot undo a completed generation or download.
                 logger.error("audit_write_failed module=%s action=%s error=%s", module, action, type(exc).__name__)

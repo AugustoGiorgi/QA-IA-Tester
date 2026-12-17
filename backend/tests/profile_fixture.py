@@ -1,11 +1,11 @@
 """Isolate declarations and audit writes from the shared Mongo database."""
 
 from contextlib import contextmanager
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-from services import qa_profiles, qa_audit
+from services import qa_profiles, qa_audit, token_budget
 
 
 class MemoryProfiles(dict):
@@ -33,7 +33,11 @@ class MemoryAudit(list):
 @contextmanager
 def profile_client(app, declared=True):
     db = {qa_profiles.PROFILES: MemoryProfiles(), qa_audit.AUDIT: MemoryAudit()}
-    with patch.object(qa_profiles, "_db", return_value=db), patch.object(qa_audit, "_db", return_value=db):
+    limits = MagicMock()
+    limits.find_one.return_value = None
+    db["QATokenLimits"] = limits
+    with patch.object(qa_profiles, "_db", return_value=db), patch.object(qa_audit, "_db", return_value=db), \
+            patch.object(token_budget, "database", return_value=db):
         with TestClient(app, base_url="https://testserver") as client:
             client.profile_db = db
             if declared:

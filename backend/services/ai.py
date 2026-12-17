@@ -4,8 +4,10 @@ import logging
 from typing import Any, List, Dict, Optional
 from dotenv import load_dotenv
 from openai import AsyncOpenAI, OpenAI
+from starlette.concurrency import run_in_threadpool
 from services.skills import skill_messages
 from services.qa_audit import record_model_call
+from services.token_budget import reserve
 
 load_dotenv()
 
@@ -46,6 +48,7 @@ def json_object(text: str) -> Dict[str, Any]:
 def chat_completion(messages: List[Dict[str, Any]], max_tokens: int = MAX_COMPLETION_TOKENS,
                     temperature: float = 0.2, response_format: Optional[Dict[str, str]] = None,
                     operation: str = "general"):
+    max_tokens = reserve(messages, max_tokens, response_format)
     options: Dict[str, Any] = {"model": MODEL, "messages": messages}
     if MODEL.startswith("gpt-5"):
         # extra_body keeps the installed SDK compatible with the newer API fields.
@@ -95,6 +98,7 @@ async def chat_completion_async(
     response_format: Optional[Dict[str, str]] = None,
     operation: str = "general",
 ):
+    max_tokens = await run_in_threadpool(reserve, messages, max_tokens, response_format)
     options: Dict[str, Any] = {"model": MODEL, "messages": messages}
     if MODEL.startswith("gpt-5"):
         options["extra_body"] = {

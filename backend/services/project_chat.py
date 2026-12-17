@@ -241,6 +241,8 @@ async def chat_proyectos(message: str, session_id: str):
 
         return render_answer(message, data)
 
+    except HTTPException:
+        raise
     except Exception as e:
         print("ERROR:", e)
         return "Error interno en el sistema"

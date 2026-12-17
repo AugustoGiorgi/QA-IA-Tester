@@ -302,6 +302,8 @@ async def chat_endpoint(payload: dict, user=Depends(require_roles("lider"))):
             "response": resp
         }
 
+    except HTTPException:
+        raise
     except Exception as e:
         return {
             "success": False,
